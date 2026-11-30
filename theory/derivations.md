@@ -416,9 +416,9 @@ Step size is still dual-averaged (4.5), here driving the mean per-leaf
 acceptance statistic $\overline{\alpha}$ to the target.
 
 **Simplifications vs Stan (stated, not hidden).** This is a faithful but minimal
-NUTS. It uses (i) a *diagonal* metric only, no dense or Riemannian metric, so
-correlations and the funnel's varying curvature are untouched, exactly as in
-4.8; (ii) the endpoint-momentum U-turn check on each balanced sub-tree, not the
+NUTS. It uses (i) a *fixed* metric, diagonal or dense (4.10) but supplied by the
+caller and not adapted in warmup, and no Riemannian metric, so the funnel's
+varying curvature is untouched, exactly as in 4.8; (ii) the endpoint-momentum U-turn check on each balanced sub-tree, not the
 finer generalized criterion Stan also applies to the leftmost/rightmost
 sub-sub-trees; (iii) a single shared step size and depth cap across chains. The
 consequence is honest and visible: on the **centered** funnel our NUTS still

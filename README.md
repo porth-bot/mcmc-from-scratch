@@ -54,7 +54,7 @@ $|\Delta H|$ when $\varepsilon$ is halved at fixed trajectory time.
 | [`mcmc/metropolis.py`](mcmc/metropolis.py) | Random-walk MH, log-space accept, batched chains |
 | [`mcmc/gibbs.py`](mcmc/gibbs.py) | Systematic- **or** random-scan driver over state dicts + Gaussian full conditionals derived via the precision matrix. At matched work, systematic scan is ~2× more efficient than random scan on the correlated Gaussian ([`experiments/gibbs_scan.py`](experiments/gibbs_scan.py)): random scan can leave a coordinate stale for a sweep |
 | [`mcmc/hmc.py`](mcmc/hmc.py) | Leapfrog, HMC with jittered trajectory length, dual-averaging warmup (Hoffman & Gelman 2014, Alg. 5), optional **diagonal mass-matrix adaptation** from windowed warmup variances (Stan-style memoryless windows; a per-axis preconditioner so one step size fits an axis-aligned target of unequal scales), divergence tracking |
-| [`mcmc/nuts.py`](mcmc/nuts.py) | No-U-Turn Sampler (multinomial, Betancourt 2017): recursive doubling with the generalized U-turn criterion, canonical (multinomial) state selection, gradient-cached leapfrog (one gradient per leaf), max-depth **and** per-iteration divergence handling, same dual-averaging warmup: HMC with the trajectory-length knob removed. ~4–6× the ESS per gradient of hand-tuned fixed-$L$ HMC (§9) |
+| [`mcmc/nuts.py`](mcmc/nuts.py) | No-U-Turn Sampler (multinomial, Betancourt 2017): recursive doubling with the generalized U-turn criterion, canonical (multinomial) state selection, gradient-cached leapfrog (one gradient per leaf), max-depth **and** per-iteration divergence handling, same dual-averaging warmup (step size only; a fixed diagonal or dense metric can be supplied): HMC with the trajectory-length knob removed. ~4–6× the ESS per gradient of hand-tuned fixed-$L$ HMC (§9) |
 | [`mcmc/mala.py`](mcmc/mala.py) | Metropolis-adjusted Langevin: one gradient-drift Euler step with the full asymmetric Hastings correction, RWMH plus a score-driven drift, and the exact bridge toward score-based diffusion (unadjusted annealed Langevin is this proposal minus the accept step) |
 | [`mcmc/sgld.py`](mcmc/sgld.py) | Stochastic gradient Langevin dynamics (Welling & Teh 2011): MALA with the accept step deleted and the gradient replaced by a minibatch estimate. Unadjusted, so it does **not** target $\pi$: the point of the module is measuring how far off it is. On a Gaussian the stationary law is exactly $N(0,\ s^2/(1 - \epsilon^2/4s^2))$, a closed form the tests check at over-dispersions from 0.25% to 96%. The minibatch noise is negligible only below $\epsilon = 2/\sqrt{\mathrm{Var}[\hat g]}$, measured at $\approx 0.0045$ on the BNN posterior with batch 20 of 200, *smaller* than a step one would actually run there |
 | [`mcmc/sghmc.py`](mcmc/sghmc.py) | **Stochastic gradient HMC** (Chen, Fox & Guestrin 2014): momentum, friction, and the noise correction that makes the two consistent. Without friction the chain has no stationary law at all: symplectic Euler preserves volume, so a noisy gradient pumps energy in forever. The stationary covariance on a Gaussian is the exact solution of a discrete Lyapunov equation, which separates the errors by order: $O(h^2)$ from the discretization, $O(h)/\gamma$ from an uncorrected minibatch noise. At matched bias and matched gradient evaluations it is 2–9× SGLD's effective samples, and its friction condition $2\gamma \ge h\hat V$ is unaffordable on the BNN posterior (§11) |
@@ -420,8 +420,9 @@ is 181 against NUTS's 1,963).
 funnel and its divergences pile into the neck: 13% of iterations, and $v$ is
 under-covered ($\mathrm{sd}\,2.7$ vs the true $3.0$). Non-centering (§2) drops
 that to **zero** divergences and $\mathrm{sd}\,3.0$. This is the honest limit and
-the note on simplifications vs Stan: our NUTS uses only a *diagonal* metric and
-the endpoint-momentum U-turn check, so the neck's curvature defeats it exactly as
+the note on simplifications vs Stan: our NUTS takes a *fixed* diagonal or dense
+metric (supplied, not adapted during warmup) and uses the endpoint-momentum
+U-turn check, so the neck's curvature defeats it exactly as
 it defeats fixed-L HMC, but the centered funnel defeats Stan's NUTS too, because
 the neck is a property of the parameterization, not the sampler. The fix is
 choosing good coordinates, not a fancier integrator.
@@ -1191,10 +1192,12 @@ them byte-for-byte.
   $9.5\times$ *smaller* than the identity, because the marginal variance it
   whitens by is a number the mouth chose. **Riemannian HMC**, a metric that
   varies with position, is the principled next step, and it is not
-  implemented here. Two smaller gaps beside it: `mcmc/nuts.py` still carries its
-  own inline diagonal arithmetic, so a dense metric is an HMC option and not yet
-  a NUTS one; and both our NUTS and Stan's diverge in the *centered* funnel
-  neck, where the fix is non-centering rather than the sampler.
+  implemented here. Two smaller gaps beside it: `mcmc/nuts.py` now takes a fixed dense
+  metric through the same `Metric` interface as HMC, but has no mass-matrix
+  adaptation of any kind (diagonal or dense), so the metric must be supplied,
+  and no experiment here measures dense NUTS beyond the unit tests; and both our
+  NUTS and Stan's diverge in the *centered* funnel neck, where the fix is
+  non-centering rather than the sampler.
 - **Phase 2 (done):** Bayesian neural network posterior via this repo's HMC on
   a small MLP: predictive uncertainty and calibration vs a MAP point estimate
   and a deep ensemble ([`experiments/bnn.py`](experiments/bnn.py), section 5).

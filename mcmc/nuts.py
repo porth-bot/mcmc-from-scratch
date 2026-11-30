@@ -68,7 +68,36 @@ from typing import Any, Callable
 import numpy as np
 
 from .base import SamplerResult
-from .hmc import DIVERGENCE_DELTA_H
+from .hmc import DIVERGENCE_DELTA_H, _reported_inv_mass
+from .metric import DiagonalMetric, Metric, metric_from
+
+
+def _as_metric(metric: Metric | np.ndarray | None, dim: int) -> Metric:
+    """Pass a ``Metric`` through; build one from None / 1-D / 2-D otherwise.
+
+    The tree recursion only ever hands this a ``Metric`` (the isinstance check
+    is the whole cost); the array forms exist so the helpers below keep
+    accepting the ``inv_mass`` argument they always took.
+    """
+    return metric if isinstance(metric, Metric) else metric_from(metric, dim=dim)
+
+
+def _kinetic(metric: Metric, p: np.ndarray) -> float:
+    """``K(p) = p^T M^-1 p / 2`` for one momentum vector, as NUTS has always summed it.
+
+    For the identity and dense metrics this is ``metric.kinetic(p)``. For a
+    *diagonal* metric it is deliberately not: ``DiagonalMetric.kinetic`` forms
+    ``variance * p**2`` (``v * (p*p)``) while NUTS's committed arithmetic is
+    ``inv_mass * p * p`` (``(v*p) * p``). Those round differently, the energy
+    error feeds the multinomial weights and the divergence test, and a one-ulp
+    change would move every NUTS result already committed. ``DiagonalMetric``
+    cannot change either (``hmc.py`` depends on its form), so NUTS keeps its own
+    association here, built from ``velocity`` so it is still the metric's
+    ``M^-1`` that is applied.
+    """
+    if isinstance(metric, DiagonalMetric):
+        return 0.5 * float(np.sum(metric.velocity(p) * p))
+    return float(metric.kinetic(p))
 
 
 def _leapfrog_step(
@@ -77,7 +106,7 @@ def _leapfrog_step(
     p: np.ndarray,
     grad_x: np.ndarray,
     step_size: float,
-    inv_mass: np.ndarray | None,
+    metric: Metric | np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One leapfrog step that *caches* the gradient at both endpoints.
 
@@ -94,10 +123,10 @@ def _leapfrog_step(
 
     ``step_size`` carries the time direction (negative to integrate backward).
     """
-    drift = step_size if inv_mass is None else step_size * inv_mass
+    m = _as_metric(metric, x.shape[-1])
     with np.errstate(over="ignore", invalid="ignore"):
         p_half = p + 0.5 * step_size * grad_x
-        x_new = x + drift * p_half
+        x_new = x + m.scaled_velocity(p_half, step_size)
         grad_new = grad_logpdf(x_new[None, :])[0]
         p_new = p_half + 0.5 * step_size * grad_new
     return x_new, p_new, grad_new
@@ -108,17 +137,19 @@ def _is_turning(
     x_plus: np.ndarray,
     p_minus: np.ndarray,
     p_plus: np.ndarray,
-    inv_mass: np.ndarray | None,
+    metric: Metric | np.ndarray | None,
 ) -> bool:
     """Generalized no-U-turn criterion (Betancourt 2017, Eq. 4.2).
 
     True once the sub-tree spanning ``x_minus..x_plus`` starts to double back:
     the span vector no longer projects positively onto the velocity at either
-    end. ``M^{-1} p`` is the velocity; identity metric -> just ``p``.
+    end. ``M^{-1} p`` is the velocity, taken from the metric (identity -> just
+    ``p``; dense -> ``Sigma p``, so the test is made in the metric's own geometry).
     """
     dx = x_plus - x_minus
-    v_minus = p_minus if inv_mass is None else inv_mass * p_minus
-    v_plus = p_plus if inv_mass is None else inv_mass * p_plus
+    m = _as_metric(metric, dx.shape[-1])
+    v_minus = m.velocity(p_minus)
+    v_plus = m.velocity(p_plus)
     return bool(dx @ v_minus < 0.0 or dx @ v_plus < 0.0)
 
 
@@ -161,8 +192,7 @@ def _nuts_transition(
     step_size: float,
     max_tree_depth: int,
     rng: np.random.Generator,
-    inv_mass: np.ndarray | None,
-    sqrt_mass: np.ndarray | None,
+    metric: Metric,
 ) -> tuple[np.ndarray, np.ndarray, float, float, float, int, int, int]:
     """One NUTS transition from ``x`` (with its cached gradient/log-density).
 
@@ -172,10 +202,8 @@ def _nuts_transition(
     the selected state (for comparison with fixed-L HMC).
     """
     dim = x.shape[0]
-    p0: np.ndarray = np.asarray(rng.standard_normal(dim))
-    if sqrt_mass is not None:
-        p0 = p0 * sqrt_mass
-    kinetic0 = 0.5 * float(np.sum((p0 * p0) if inv_mass is None else inv_mass * p0 * p0))
+    p0: np.ndarray = metric.draw_momentum(rng, ())   # p ~ N(0, M)
+    kinetic0 = _kinetic(metric, p0)
     joint0 = logp_x - kinetic0
 
     counters = {"n_grad": 0, "n_div": 0}
@@ -184,13 +212,11 @@ def _nuts_transition(
         if depth == 0:
             eps = direction * step_size
             x1, p1, grad1 = _leapfrog_step(
-                target.grad_logpdf, x, p, grad, eps, inv_mass
+                target.grad_logpdf, x, p, grad, eps, metric
             )
             counters["n_grad"] += 1
             logp1 = float(np.asarray(target.logpdf(x1[None, :]))[0])
-            kinetic1 = 0.5 * np.sum(
-                (p1 * p1) if inv_mass is None else inv_mass * p1 * p1
-            )
+            kinetic1 = _kinetic(metric, p1)
             joint1 = float(logp1 - kinetic1)
             with np.errstate(over="ignore", invalid="ignore"):
                 energy_err = joint0 - joint1  # = H(z) - H(z0)
@@ -238,7 +264,7 @@ def _nuts_transition(
 
         stop = (
             right.stop
-            or _is_turning(x_minus, x_plus, p_minus, p_plus, inv_mass)
+            or _is_turning(x_minus, x_plus, p_minus, p_plus, metric)
         )
         return _Tree(
             x_minus, p_minus, grad_minus, x_plus, p_plus, grad_plus,
@@ -280,7 +306,7 @@ def _nuts_transition(
                     x_sample, joint_sample = subtree.x_sample, subtree.joint_sample
             log_w_tree = float(np.logaddexp(log_w_tree, subtree.log_w))
 
-        if subtree.stop or _is_turning(x_minus, x_plus, p_minus, p_plus, inv_mass):
+        if subtree.stop or _is_turning(x_minus, x_plus, p_minus, p_plus, metric):
             break
 
     logp_new = float(np.asarray(target.logpdf(x_sample[None, :]))[0])
@@ -304,6 +330,7 @@ def nuts(
     max_tree_depth: int = 10,
     target_accept: float = 0.8,
     inv_mass: np.ndarray | None = None,
+    metric: Metric | np.ndarray | None = None,
 ) -> SamplerResult:
     """Run NUTS (multinomial, Betancourt 2017) with dual-averaging step size.
 
@@ -324,9 +351,22 @@ def nuts(
         Dual-averaging target for the mean per-leaf acceptance statistic. NUTS
         is usually run higher than HMC (0.8; harder geometry rewards 0.9+),
         because a larger step size both lowers acceptance and inflates the tree.
-    inv_mass : ndarray (dim,), optional
-        Diagonal of ``M^{-1}`` (the metric); ``None`` is the identity metric.
-        Enters the drift and the kinetic energy exactly as in ``mcmc.hmc``.
+    inv_mass : ndarray (dim,) or (dim, dim), optional
+        ``M^{-1}``: a vector is its diagonal, a matrix is a full (dense)
+        ``M^{-1}``; ``None`` is the identity metric. Same as ``metric``, kept
+        as the original name; give one of the two.
+    metric : Metric | ndarray, optional
+        The mass matrix as a ``mcmc.metric.Metric`` (or the arrays ``metric_from``
+        accepts), as in ``mcmc.hmc.hmc``. The drift ``eps M^-1 p``, the kinetic
+        energy, the momentum draw ``p ~ N(0, M)`` and the U-turn velocity
+        ``M^-1 p`` all go through it, so a dense metric works anywhere a
+        diagonal one does. The metric is **fixed** for the run: NUTS has no
+        mass-matrix adaptation, diagonal or dense (warmup tunes the step size
+        only), so a dense metric must be supplied, e.g. an estimate from a
+        pilot run or ``DenseMetric(target.cov)`` for an oracle. A dense metric
+        costs O(d^2) per leapfrog step against the diagonal's O(d). For the
+        identity and diagonal cases the results are bit-for-bit those of the
+        earlier inline arithmetic.
 
     Returns
     -------
@@ -337,7 +377,8 @@ def nuts(
     divergence — the positions plot straight onto the target to show *where* the
     step size is too large (the funnel neck; ``experiments/nuts_benchmark.py``) —
     the final ``step_size``, the scalar ``n_divergent`` count, ``n_grad_evals``
-    (one per leaf, gradient cached across leaves), and the ``inv_mass`` used.
+    (one per leaf, gradient cached across leaves), and ``inv_mass`` used (the (dim,) diagonal for an identity or diagonal
+    metric, the full (dim, dim) ``M^{-1}`` for a dense one, as in ``hmc``).
 
     Examples
     --------
@@ -356,7 +397,14 @@ def nuts(
     """
     x = np.array(x0, dtype=float, copy=True)
     n_chains, dim = x.shape
-    sqrt_mass = None if inv_mass is None else 1.0 / np.sqrt(inv_mass)
+    if inv_mass is not None and metric is not None:
+        raise ValueError("pass `inv_mass` or `metric`, not both (they are the same thing)")
+    metric_obj: Metric = (
+        metric if isinstance(metric, Metric)
+        else metric_from(inv_mass if metric is None else metric, dim=dim)
+    )
+    if metric_obj.dim != dim:
+        raise ValueError(f"metric is {metric_obj.dim}-dimensional but x0 has dim {dim}")
 
     logp = np.asarray(target.logpdf(x), dtype=float)
     grad = np.asarray(target.grad_logpdf(x), dtype=float)
@@ -382,7 +430,7 @@ def nuts(
                 x[c], grad[c], logp[c], accept_stats[c], dH, depth, ng, nd
             ) = _nuts_transition(
                 target, x[c], grad[c], float(logp[c]), eps,
-                max_tree_depth, rng, inv_mass, sqrt_mass,
+                max_tree_depth, rng, metric_obj,
             )
             n_grad_evals += ng
             if it >= n_warmup:
@@ -416,6 +464,6 @@ def nuts(
             "step_size": eps,
             "n_divergent": n_divergent,
             "n_grad_evals": n_grad_evals,
-            "inv_mass": np.ones(dim) if inv_mass is None else inv_mass,
+            "inv_mass": _reported_inv_mass(metric_obj, dim),
         },
     )

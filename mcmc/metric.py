@@ -3,7 +3,8 @@
 Every sampler here that uses a mass matrix does the same three things with it --
 compute ``K(p) = p^T M^-1 p / 2``, drift by ``M^-1 p``, and draw ``p ~ N(0, M)``
 -- and until now all three were written inline for a *diagonal* M, as elementwise
-arithmetic on ``inv_mass`` (``hmc.py``, ``nuts.py``). A dense metric needs the
+arithmetic on ``inv_mass`` (``hmc.py``, ``nuts.py``; both now go through this
+module). A dense metric needs the
 same three operations and cannot be written elementwise, so they move here,
 behind one interface with a diagonal and a dense implementation.
 
@@ -41,9 +42,15 @@ unbounded one per chain, since an accept comparison eventually lands on the
 other side of its uniform draw. The two agree to 1e-14 along a trajectory and
 are different chains; ``tests/test_hmc.py`` says so in those terms.
 
-``mcmc/nuts.py`` still carries its own inline diagonal arithmetic -- only
-``hmc.py`` goes through this module so far, so a dense metric is an HMC option
-and not yet a NUTS one.
+``mcmc/nuts.py`` goes through this module too, so a fixed dense metric works in
+NUTS as it does in HMC (drift, momentum draw, kinetic energy, and the U-turn
+velocity ``M^-1 p`` all come from the metric). Two things remain different.
+NUTS has no mass-matrix adaptation at all, diagonal or dense, so its metric must
+be supplied; only ``hmc.py`` estimates one from warmup. And NUTS's diagonal
+kinetic energy is summed as ``(inv_mass * p) * p`` rather than through
+``DiagonalMetric.kinetic`` (``v * p**2``), which differs in the last bit for
+about a quarter of random draws; NUTS keeps its own association so that its
+committed results do not move (see ``nuts._kinetic``).
 """
 
 from __future__ import annotations

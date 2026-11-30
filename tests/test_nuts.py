@@ -205,3 +205,100 @@ def test_nuts_per_iteration_divergence_mask():
     )
     assert not res_ok.extras["divergent"].any()
     assert res_ok.extras["n_divergent"] == 0
+
+
+# --- the Metric interface: a dense metric in NUTS ------------------------
+
+
+def _strongly_correlated_5d():
+    """Sd 1..4 with every pair correlated at 0.95, so the diagonal's best
+    rescaling still leaves kappa(R) ~ 20 and only a rotation removes it."""
+    sd = np.array([1.0, 2.0, 3.0, 4.0, 1.5])
+    R = np.full((5, 5), 0.95) + 0.05 * np.eye(5)
+    cov = R * np.outer(sd, sd)
+    return Gaussian(np.array([1.0, -1.0, 0.5, 0.0, 2.0]), cov)
+
+
+def test_nuts_with_dense_identity_reproduces_identity_metric_bit_for_bit():
+    """DenseMetric(I) multiplies by an exact-float identity, so it must give the
+    identical chain: same samples, same tree depths, same energy errors."""
+    from mcmc.metric import DenseMetric
+
+    g = _correlated_gaussian()
+    x0 = np.random.default_rng(0).standard_normal((3, 2))
+    kw = dict(n_samples=300, step_size=0.4, n_warmup=100, adapt_step_size=True)
+    a = nuts(g, x0, rng=np.random.default_rng(11), **kw)
+    b = nuts(g, x0, rng=np.random.default_rng(11), metric=DenseMetric(np.eye(2)), **kw)
+    c = nuts(g, x0, rng=np.random.default_rng(11), inv_mass=np.eye(2), **kw)
+    for other in (b, c):
+        np.testing.assert_array_equal(a.samples, other.samples)
+        np.testing.assert_array_equal(a.extras["tree_depth"], other.extras["tree_depth"])
+        np.testing.assert_array_equal(a.extras["delta_H"], other.extras["delta_H"])
+        assert a.extras["step_size"] == other.extras["step_size"]
+
+
+def test_nuts_metric_and_inv_mass_diagonal_are_the_same_run():
+    from mcmc.metric import DiagonalMetric
+
+    g = _correlated_gaussian()
+    v = np.array([0.5, 2.0])
+    x0 = np.zeros((2, 2))
+    kw = dict(n_samples=200, step_size=0.4, n_warmup=0)
+    a = nuts(g, x0, rng=np.random.default_rng(3), inv_mass=v, **kw)
+    b = nuts(g, x0, rng=np.random.default_rng(3), metric=DiagonalMetric(v), **kw)
+    np.testing.assert_array_equal(a.samples, b.samples)
+    assert a.extras["inv_mass"].shape == (2,)
+
+
+def test_nuts_rejects_both_inv_mass_and_metric_and_wrong_dim():
+    import pytest
+
+    g = _correlated_gaussian()
+    x0 = np.zeros((1, 2))
+    with pytest.raises(ValueError, match="not both"):
+        nuts(g, x0, 5, 0.3, np.random.default_rng(0), inv_mass=np.ones(2), metric=np.eye(2))
+    with pytest.raises(ValueError, match="dimensional"):
+        nuts(g, x0, 5, 0.3, np.random.default_rng(0), metric=np.eye(3))
+
+
+def test_nuts_dense_metric_samples_correctly_and_beats_identity_per_gradient():
+    """M^-1 = Sigma whitens the target, so on a 0.95-correlated 5-D Gaussian the
+    dense metric must (i) still sample the right mean and covariance, and
+    (ii) get far more effective samples per gradient than the identity."""
+    g = _strongly_correlated_5d()
+    x0 = g.sample(4, np.random.default_rng(0))
+    kw = dict(n_samples=1_500, step_size=0.5, n_warmup=300, adapt_step_size=True)
+
+    dense = nuts(g, x0, rng=np.random.default_rng(21), metric=g.cov, **kw)
+    ident = nuts(g, x0, rng=np.random.default_rng(21), **kw)
+
+    pooled = dense.pooled()
+    sd = np.sqrt(np.diag(g.cov))
+    np.testing.assert_allclose(pooled.mean(axis=0), g.mean, atol=0.12 * sd.max())
+    np.testing.assert_allclose(np.cov(pooled.T), g.cov, rtol=0.15, atol=0.15 * sd.max())
+    assert dense.extras["n_divergent"] == 0
+    assert dense.extras["inv_mass"].shape == (5, 5)
+
+    def worst_ess_per_grad(res):
+        return min(ess(res.samples[:, :, d]) for d in range(5)) / res.extras["n_grad_evals"]
+
+    assert worst_ess_per_grad(dense) > 5.0 * worst_ess_per_grad(ident)
+
+
+def test_nuts_u_turn_criterion_uses_the_dense_velocity():
+    """The U-turn test is on M^-1 p, not p. Choose p orthogonal to the span in
+    raw coordinates (so identity says "not turning" or "turning" one way) while
+    Sigma p points the other way; the dense metric must follow Sigma p."""
+    from mcmc.metric import DenseMetric
+
+    Sigma = np.array([[1.0, 0.9], [0.9, 1.0]])
+    m = DenseMetric(Sigma)
+    x_minus, x_plus = np.zeros(2), np.array([1.0, 0.0])
+    # raw p . dx = 0.1 > 0, but (Sigma p) . dx = -0.8 < 0: the two disagree.
+    p = np.array([0.1, -1.0])
+    assert (x_plus - x_minus) @ p > 0
+    assert (x_plus - x_minus) @ (Sigma @ p) < 0
+    assert not _is_turning(x_minus, x_plus, p, p, None)
+    assert _is_turning(x_minus, x_plus, p, p, m)
+    # and the array form of the same metric agrees with the object
+    assert _is_turning(x_minus, x_plus, p, p, Sigma)
