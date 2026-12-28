@@ -801,8 +801,77 @@ whitening is redone at every point and the $e^{v}$ span is absorbed by
 construction. The price is a non-separable Hamiltonian, hence an implicit
 generalized leapfrog with fixed-point iterations at each step, and a metric
 that must be positive definite where $A$ is not; SoftAbs exists for exactly
-the indefiniteness measured above. Neither is implemented here; both are the
-honest answer to the limitation `experiments/funnel_metric.py` measures.
+the indefiniteness measured above. Sec. 4.13 derives both, and
+`experiments/funnel_rmhmc.py` runs them.
+
+### 4.13 Riemannian HMC: a metric at every point
+
+**The Hamiltonian needs a determinant.** Draw $p \mid z \sim N(0, G(z))$. Its
+normalizer now depends on $z$, so the joint $\pi(z)\,N(p; 0, G(z))$ is
+$e^{-H}$ up to a constant with
+
+$$H(z, p) = -\log\pi(z) + \tfrac12\log|G(z)| + \tfrac12 p^\top G(z)^{-1} p .$$
+
+Dropping the determinant would leave the $z$-marginal at
+$\pi(z)\,|G(z)|^{1/2}$: a sampler that runs and targets the wrong law.
+
+**The integrator.** $\partial H/\partial p = G(z)^{-1}p$ depends on $z$ and
+$\partial H/\partial z$ depends on $p$, so the shears of Sec. 4.3 are not
+available. The generalized leapfrog composes two adjoint symplectic Euler steps,
+
+$$p_{1/2} = p - \tfrac\varepsilon2 \partial_z H(z, p_{1/2}), \quad
+z' = z + \tfrac\varepsilon2\left[G(z)^{-1} + G(z')^{-1}\right]p_{1/2}, \quad
+p' = p_{1/2} - \tfrac\varepsilon2 \partial_z H(z', p_{1/2}),$$
+
+which is symplectic, symmetric and second order. With $G$ constant it is the
+ordinary leapfrog. The first two stages are implicit and are solved by
+fixed-point iteration, so these properties hold for the *solution*, not for a
+failed solve. Let $F$ be the computed trajectory followed by a momentum flip.
+The argument of Sec. 4.4 needs $F(F(z,p)) = (z,p)$. The code tests that and
+rejects when it fails. If $w' = F(w)$ passes, then $F(w') = w$ and
+$F(F(w')) = w'$, so $w'$ passes too: the test is symmetric, and rejecting on it
+keeps detailed balance (up to the test's tolerance).
+
+**SoftAbs.** With $A = -\nabla^2\log\pi = Q\Lambda Q^\top$ set
+$G = Q f(\Lambda) Q^\top$, $f(\lambda) = \lambda\coth(\alpha\lambda) \ge
+\max(|\lambda|, 1/\alpha)$. The derivative of a matrix function
+(Daleckii-Krein) is
+
+$$\partial_k G = Q\left[J \circ (Q^\top \partial_k A\, Q)\right]Q^\top, \qquad
+J_{ij} = \frac{f(\lambda_i) - f(\lambda_j)}{\lambda_i - \lambda_j},\quad
+J_{ii} = f'(\lambda_i) .$$
+
+Put $w = f(\Lambda)^{-1}Q^\top p$. Then
+$\partial_k\left[\tfrac12\log|G| + \tfrac12 p^\top G^{-1}p\right]
+= \operatorname{tr}(M\,\partial_k A)$ with
+
+$$M = Q\left[\tfrac12\operatorname{diag}(f'/f) - \tfrac12\,(ww^\top)\circ J\right]Q^\top,$$
+
+the same $M$ for every $k$. So a target owes the metric one contraction of its
+third derivatives, not the whole $d \times d \times d$ array.
+
+**Where sharp SoftAbs breaks.** At $\alpha = 10^6$, $G$ is $|A|$ to rounding, and
+where an eigenvalue of $A$ crosses zero $G^{-1}$ reaches $10^6$ and the force
+jumps. On the funnel that surface is $e^{-v}s = 2/\sigma_v^2$ (Sec. 4.12). Started
+inside it at $\varepsilon = 0.2$, 1 of 4000 trajectories converged. Its interior has
+probability $P(\chi^2_9 < 2/9) = 8.9\times10^{-7}$, so a stationary chain never
+sees it, and any chain started near the origin starts there.
+
+**The funnel's own metric.** Averaging $A$ over $x \mid v$ removes the
+off-diagonal and sends $e^{-v}s$ to $d - 1$:
+
+$$G(v) = E[A \mid v] = \operatorname{diag}\left(\sigma_v^{-2} + \tfrac{d-1}{2},\
+e^{-v}, \dots, e^{-v}\right) \succ 0 .$$
+
+Then $\tfrac12\log|G| = \text{const} - \tfrac{d-1}{2}v$ cancels the
+$\tfrac{d-1}{2}v$ in $-\log\pi$, and with $G_{vv}$ the constant first entry,
+
+$$H = \frac{v^2}{2\sigma_v^2} + \tfrac12 e^{-v}\lVert x\rVert^2
++ \frac{p_v^2}{2G_{vv}} + \tfrac12 e^{v}\lVert p_x\rVert^2 + \text{const}.$$
+
+Under $T_c(v, x) = (v + c, e^{c/2}x)$ with $p_x \to e^{-c/2}p_x$, every term but
+the first is invariant. The integrator inherits the symmetry, so the neck is no
+harder than the mouth except through $v^2/2\sigma_v^2$.
 
 ## 5. The models
 
@@ -1417,6 +1486,8 @@ against.
 - Blom (1958), *Statistical Estimates and Transformed Beta-Variables* (the $3/8$ rankit offset).
 - Roberts, Gelman & Gilks (1997), *Ann. Appl. Probab.* 7 (0.234 optimal scaling).
 - Rubin (1981), "Estimation in parallel randomized experiments", *J. Educ. Statist.* 6 (eight schools data).
+- Girolami & Calderhead (2011), "Riemann manifold Langevin and Hamiltonian Monte Carlo methods", *J. R. Stat. Soc. B* 73 (Sec. 4.13).
+- Betancourt (2013), "A general metric for Riemannian manifold Hamiltonian Monte Carlo", arXiv:1212.4693 (SoftAbs).
 - Betancourt (2017), "A conceptual introduction to HMC", arXiv:1701.02434 (typical sets, divergences).
 - Ledoit & Wolf (2004), "A well-conditioned estimator for large-dimensional covariance matrices", *J. Multivar. Anal.* 88 (Sec. 4.11 shrinkage).
 - Marchenko & Pastur (1967), *Mat. Sb.* 72 (the sample-spectrum spread quoted in Sec. 4.11).

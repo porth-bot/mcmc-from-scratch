@@ -153,6 +153,7 @@ INSTRUMENTED = {
     "dense_metric_estimation": "13.",
     "eight_schools_metric": "14.",
     "funnel_metric": "15.",
+    "funnel_rmhmc": "16.",
 }
 
 # Sections whose experiments do not write a log yet. Listed, not silent.
@@ -1769,3 +1770,116 @@ def test_limitations_quotes_section_15():
                      quoted(lim, r"moves the local conditioning \$(\d+)\\times\$"), "Lim swing")
     assert_rounds_to(d["max_rotation_gain"],
                      quoted(lim, r"the rotation moves it \$([\d.]+)\$"), "Lim rotation")
+
+
+# -- Sec. 16: Riemannian HMC on the funnel (experiments/funnel_rmhmc.py) -------
+
+R_ARMS = {"HMC, identity": "HMC, identity", "HMC, non-centered": "HMC, non-centered",
+          "SoftAbs, $\\alpha = 10^6$": "SoftAbs, alpha=1e6",
+          "SoftAbs, $\\alpha = 1$": "SoftAbs, alpha=1",
+          "conditional Hessian": "conditional Hessian"}
+
+
+def _r_summary() -> dict[tuple[str, str], dict]:
+    return {(r["arm"], r["start"]): r for r in log("funnel_rmhmc")["summary"]}
+
+
+def test_section_16_trajectory_table():
+    a = log("funnel_rmhmc")["trajectory"]
+    cells = _table("| arm | neck", "16.")
+    rows = {r["arm"]: r for r in a["rows"]}
+    assert len(cells) == len(rows) == 4
+    for label, c in cells.items():
+        r = rows[R_ARMS[label]]
+        for q, cell in zip(r["by v"], c[:5]):
+            assert_rounds_to(q, cell, f"§16 A {label}")
+        if r["evals/step"]:
+            assert_rounds_to(r["evals/step"], c[5], f"§16 A {label} evals")
+        else:
+            assert c[5] == "none"
+
+
+def test_section_16_run_table():
+    d, summary = log("funnel_rmhmc"), _r_summary()
+    lines = [ln for ln in section("16.").splitlines()
+             if re.search(r"\| (near origin|exact draws) \|", ln)]
+    assert len(lines) == len(summary) == 10
+    for ln in lines:
+        c = [x.strip() for x in ln.strip("|").split("|")]
+        r, what = summary[(R_ARMS[c[0]], c[1])], f"§16 B {c[0]} {c[1]}"
+        seeds = d["per_seed"][f"{r['arm']} | {r['start']}"]
+        assert len(seeds) == d["n_seeds"] == 4
+        lo, hi = c[3].split("–")
+        for value, cell in [(r["sd_v"], c[2]), (r["sd_lo"], lo), (r["sd_hi"], hi),
+                            (r["neck"], c[4]), (r["tau"], c[5]), (r["rhat"], c[6])]:
+            assert_rounds_to(value, cell, what)
+        for key in ("sd_v", "neck", "tau", "rhat"):
+            assert r[key] == float(np.median([s[key] for s in seeds]))
+        assert r["sd_lo"] == min(s["sd_v"] for s in seeds)
+        assert r["sd_hi"] == max(s["sd_v"] for s in seeds)
+
+
+THEORY_413 = " ".join((ROOT / "theory" / "derivations.md").read_text()
+                      .split("### 4.13")[1].split("## 5.")[0].split())
+
+
+def test_section_16_convergence_table_and_pocket():
+    a = log("funnel_rmhmc")["trajectory"]
+    rows = {r["arm"]: r["converged by s"] for r in a["rows"]}
+    cells = _table("| arm | inside the pocket", "16.")
+    assert len(cells) == 3
+    for label, c in cells.items():
+        for key, cell in zip(["inside", "just outside", "typical"], c):
+            assert_rounds_to(100 * rows[R_ARMS[label]][key], cell.rstrip("%"), f"§16 C {label}")
+    body = " ".join(section("16.").split())
+    m = quoted(body, r"pocket holds \$([\d.]+)\\times10\^\{-7\}\$")
+    assert_rounds_to(a["pocket_mass"] * 1e7, m, "§16 pocket mass")
+    assert_rounds_to(100 * a["near_origin_in_pocket"],
+                     quoted(body, r"and (\d+)% of the near-origin starts"), "§16 starts")
+    # theory 4.13 gives the count: "1 of 4000 trajectories converged"
+    n = log("funnel_rmhmc")["n_a"]
+    count, of = quoted(THEORY_413, r"(\d+) of (\d+) trajectories converged")
+    assert int(of) == n and int(count) == round(n * rows["SoftAbs, alpha=1e6"]["inside"])
+
+
+def test_section_16_prose():
+    d, S = log("funnel_rmhmc"), _r_summary()
+    body = " ".join(section("16.").split())
+    assert_rounds_to(d["neck_true"], quoted(body, r"P\(v < -6\) = ([\d.]+)\$"), "§16 truth")
+    # "the best median in Sec. 15's sweep of global metrics was 2.69"
+    med = max(float(np.median([p["sd_v"] for p in c]))
+              for c in log("funnel_metric")["per_seed"].values())
+    assert_rounds_to(med, quoted(body, r"sweep of global metrics was ([\d.]+)\."), "§16 vs §15")
+    # "no draw at all below -6 in seven of its eight runs. The eighth reads 6.25%"
+    neck = [s["neck"] for k in ("near origin", "exact draws")
+            for s in d["per_seed"][f"HMC, identity | {k}"]]
+    assert sorted(neck) == [0.0] * 7 + [1 / d["n_chains"]]
+    assert quoted(body, r"The eighth reads ([\d.]+)%") == "6.25"
+    sharp, soft = S["SoftAbs, alpha=1e6", "near origin"], S["SoftAbs, alpha=1", "exact draws"]
+    assert_rounds_to(sharp["sd_v"], quoted(body, r"sd\}\[v\] = (0[\d.]+)\$ and"), "§16 trap sd")
+    assert_rounds_to(sharp["rhat"], quoted(body, r"and \$\\hat R = ([\d.]+)\$"), "§16 trap R-hat")
+    sharp_x, cond_x = (S[a, "exact draws"] for a in ("SoftAbs, alpha=1e6", "conditional Hessian"))
+    hi, lo = re.search(r"is higher: ([\d.]+) against ([\d.]+) from exact", body).groups()
+    assert_rounds_to(soft["tau"], hi, "§16 tau soft")
+    assert_rounds_to(sharp_x["tau"], lo, "§16 tau sharp")
+    nc = S["HMC, non-centered", "exact draws"]
+    m = re.search(r"returns ([\d.]+) effective draws of \$v\$, SoftAbs ([\d.]+) \(.*?\) and "
+                  r"([\d.]+) \(.*?\), and non-centered HMC ([\d.]+),", body).groups()
+    for r, cell in zip([cond_x, sharp_x, soft, nc], m):
+        assert_rounds_to(r["ess_kcost"], cell, f"§16 D {r['arm']}")
+    assert nc["tau"] == pytest.approx(1.0, abs=1e-9)
+    # "rejected about 0.1% of SoftAbs proposals and none of the conditional's"
+    pct = float(quoted(body, r"rejected about ([\d.]+)% of SoftAbs"))
+    trapped = float(quoted(body, r"proposals \(([\d.]+)% in the trapped runs\)"))
+    assert_rounds_to(100 * sharp["irreversible"], str(trapped), "§16 trapped irreversible")
+    assert round(max(100 * r["irreversible"] for r in S.values() if r is not sharp), 1) == pct
+    for (arm, _), r in S.items():
+        if arm == "conditional Hessian":
+            assert r["irreversible"] == r["nonconverged"] == 0
+    # "R-hat of 1.03 to 1.13 over 600 draws per chain": the arms that are not trapped
+    ok = [r["rhat"] for (a, k), r in S.items()
+          if a.startswith("SoftAbs") and (a, k) != ("SoftAbs, alpha=1e6", "near origin")]
+    lo, hi = re.search(r"of ([\d.]+) to ([\d.]+) over 600 draws", body).groups()
+    assert_rounds_to(min(ok), lo, "§16 R-hat low")
+    assert_rounds_to(max(ok), hi, "§16 R-hat high")
+    assert d["L_riemann"] == 10 and d["n_chains"] == 16

@@ -78,13 +78,15 @@ step "16. dense metric from warmup: shrinkage, and its loss"        experiments/
 step "17. eight schools: dense metric vs diagonal"                 experiments/eight_schools_metric.py
 step "18. the funnel: where the dense metric fails too"           experiments/funnel_metric.py
 
+step "19. Riemannian HMC on the funnel"                           experiments/funnel_rmhmc.py
+
 # emcee is an optional [bench] extra: the external comparison is the only thing
 # in the repo that needs it, and CI deliberately runs without it.
 if "$PY" -c "import emcee" >/dev/null 2>&1; then
-    step "19. external benchmark vs emcee" experiments/external_benchmark.py
+    step "20. external benchmark vs emcee" experiments/external_benchmark.py
 else
     echo
-    echo ">>> SKIPPED: 19. external benchmark vs emcee (emcee not installed)"
+    echo ">>> SKIPPED: 20. external benchmark vs emcee (emcee not installed)"
     echo "    pip install -r requirements.txt   # or: pip install -e '.[bench]'"
 fi
 
@@ -123,7 +125,7 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     done
     echo
     if [ -z "${changed}" ]; then
-        echo "reproduction: all 26 committed figures came back byte-for-byte,"
+        echo "reproduction: all 27 committed figures came back byte-for-byte,"
         echo "and so did every committed log."
         echo "(Even the wall-clock plot landed on identical bytes here.)"
     elif [ -z "${unexpected}" ]; then

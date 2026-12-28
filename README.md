@@ -55,6 +55,7 @@ $|\Delta H|$ when $\varepsilon$ is halved at fixed trajectory time.
 | [`mcmc/gibbs.py`](mcmc/gibbs.py) | Systematic- **or** random-scan driver over state dicts + Gaussian full conditionals derived via the precision matrix. At matched work, systematic scan is ~2× more efficient than random scan on the correlated Gaussian ([`experiments/gibbs_scan.py`](experiments/gibbs_scan.py)): random scan can leave a coordinate stale for a sweep |
 | [`mcmc/hmc.py`](mcmc/hmc.py) | Leapfrog, HMC with jittered trajectory length, dual-averaging warmup (Hoffman & Gelman 2014, Alg. 5), optional **diagonal mass-matrix adaptation** from windowed warmup variances (Stan-style memoryless windows; a per-axis preconditioner so one step size fits an axis-aligned target of unequal scales), divergence tracking |
 | [`mcmc/nuts.py`](mcmc/nuts.py) | No-U-Turn Sampler (multinomial, Betancourt 2017): recursive doubling with the generalized U-turn criterion, canonical (multinomial) state selection, gradient-cached leapfrog (one gradient per leaf), max-depth **and** per-iteration divergence handling, same dual-averaging warmup (step size only; a fixed diagonal or dense metric can be supplied): HMC with the trajectory-length knob removed. ~4–6× the ESS per gradient of hand-tuned fixed-$L$ HMC (§9) |
+| [`mcmc/rmhmc.py`](mcmc/rmhmc.py) | **Riemannian HMC** (Girolami & Calderhead 2011): a metric rebuilt at every point, integrated with the implicit generalized leapfrog. SoftAbs (Betancourt 2013) builds the metric from any target's Hessian; a second metric uses the funnel's own structure. Reversibility holds only if the implicit solves do, so a proposal must converge and return to its start to be accepted. It samples the funnel's neck, which none of §15's global metrics do (§16) |
 | [`mcmc/mala.py`](mcmc/mala.py) | Metropolis-adjusted Langevin: one gradient-drift Euler step with the full asymmetric Hastings correction, RWMH plus a score-driven drift, and the exact bridge toward score-based diffusion (unadjusted annealed Langevin is this proposal minus the accept step) |
 | [`mcmc/sgld.py`](mcmc/sgld.py) | Stochastic gradient Langevin dynamics (Welling & Teh 2011): MALA with the accept step deleted and the gradient replaced by a minibatch estimate. Unadjusted, so it does **not** target $\pi$: the point of the module is measuring how far off it is. On a Gaussian the stationary law is exactly $N(0,\ s^2/(1 - \epsilon^2/4s^2))$, a closed form the tests check at over-dispersions from 0.25% to 96%. The minibatch noise is negligible only below $\epsilon = 2/\sqrt{\mathrm{Var}[\hat g]}$, measured at $\approx 0.0045$ on the BNN posterior with batch 20 of 200, *smaller* than a step one would actually run there |
 | [`mcmc/sghmc.py`](mcmc/sghmc.py) | **Stochastic gradient HMC** (Chen, Fox & Guestrin 2014): momentum, friction, and the noise correction that makes the two consistent. Without friction the chain has no stationary law at all: symplectic Euler preserves volume, so a noisy gradient pumps energy in forever. The stationary covariance on a Gaussian is the exact solution of a discrete Lyapunov equation, which separates the errors by order: $O(h^2)$ from the discretization, $O(h)/\gamma$ from an uncorrected minibatch noise. At matched bias and matched gradient evaluations it is 2–9× SGLD's effective samples, and its friction condition $2\gamma \ge h\hat V$ is unaffordable on the BNN posterior (§11) |
@@ -891,8 +892,8 @@ conditions at all. The eta block of the Hessian makes the mechanism explicit:
 it is diagonal with entries $1 + \tau^2/\sigma_j^2$, so the curvature there is a
 function of *where in the posterior you are*, and a single matrix estimated once
 in warmup sees only its average. The thing that would fix it is a metric that
-varies with position (Riemannian HMC), which is not implemented here and is
-the standing limitation this section leaves.
+varies with position (Riemannian HMC). §16 runs it on the funnel; on this
+posterior it has not been run, and that is the limitation this section leaves.
 
 ### 15. The funnel: where the dense metric fails too (`experiments/funnel_metric.py`)
 
@@ -1013,8 +1014,91 @@ change of coordinates, the thing a global $M$ cannot be. Riemannian HMC
 every point, which absorbs the $e^v$ span by construction. It costs a
 non-separable Hamiltonian, an implicit generalized leapfrog, and a positive
 definite surrogate where $-H$ is indefinite, which, on this target, is
-everywhere. It is not implemented here, and §14's standing limitation now has
-two measurements behind it instead of one.
+everywhere. §16 implements it and runs it on this target.
+
+### 16. Riemannian HMC on the funnel (`experiments/funnel_rmhmc.py`)
+
+§14 and §15 end at the same place: what is left is curvature that changes with
+position, and the repair is a metric that changes with it. This section runs
+that repair on §15's funnel ([`mcmc/rmhmc.py`](mcmc/rmhmc.py), derivation in
+theory §4.13), with two metrics. **SoftAbs** (Betancourt 2013) replaces each
+eigenvalue $\lambda$ of $-\nabla^2\log\pi$ by $\lambda\coth(\alpha\lambda)$, a smooth
+$|\lambda|$ floored at $1/\alpha$, and works for any target with a Hessian. The
+**conditional Hessian** $E[-\nabla^2\log\pi \mid v] =
+\operatorname{diag}(\sigma_v^{-2} + \tfrac{d-1}{2},\ e^{-v}, \dots)$ is written by hand
+from the funnel's structure.
+
+**A. One trajectory, by height.** Started from 4000 exact draws at
+$\varepsilon = 0.2$, $L = 5$, mean acceptance probability per quintile of $v$:
+
+| arm | neck | 2nd | 3rd | 4th | mouth | metric evals per step |
+|---|---|---|---|---|---|---|
+| HMC, identity | 0.361 | 0.933 | 0.983 | 0.988 | 0.988 | none |
+| SoftAbs, $\alpha = 10^6$ | 0.915 | 0.951 | 0.964 | 0.962 | 0.959 | 13.0 |
+| SoftAbs, $\alpha = 1$ | 0.922 | 0.963 | 0.987 | 0.996 | 0.996 | 9.8 |
+| conditional Hessian | **0.988** | 0.987 | 0.988 | 0.987 | **0.987** | 3.2 |
+
+The flat last row was predicted: this metric transforms under the funnel's
+scaling exactly as the Hessian does, so the only height-dependent term left in
+the Hamiltonian is $v^2/2\sigma_v^2$ (theory §4.13).
+
+**B. Full runs.** Sixteen chains, medians over four seeds, each arm started both
+near the origin (as in §15) and from exact draws. The truth is
+$\mathrm{sd}[v] = 3$ and $P(v < -6) = 0.0228$.
+
+| arm | start | $\mathrm{sd}[v]$ | seed range | $P(v < -6)$ | $\tau(v)$ | $\hat R$ |
+|---|---|---|---|---|---|---|
+| HMC, identity | near origin | 2.60 | 2.50–2.74 | 0.0000 | 135.2 | 1.03 |
+| HMC, identity | exact draws | 2.77 | 2.58–3.30 | 0.0000 | 99.2 | 1.09 |
+| HMC, non-centered | near origin | 3.00 | 2.99–3.00 | 0.0225 | 1.0 | 1.00 |
+| HMC, non-centered | exact draws | 3.00 | 2.99–3.02 | 0.0228 | 1.0 | 1.00 |
+| SoftAbs, $\alpha = 10^6$ | near origin | 0.37 | 0.27–0.40 | 0.0000 | 147.2 | 4.51 |
+| SoftAbs, $\alpha = 10^6$ | exact draws | 3.09 | 2.96–3.14 | 0.0304 | 21.0 | 1.03 |
+| SoftAbs, $\alpha = 1$ | near origin | 2.90 | 2.82–2.96 | 0.0253 | 35.6 | 1.10 |
+| SoftAbs, $\alpha = 1$ | exact draws | 2.91 | 2.84–3.05 | 0.0205 | 32.7 | 1.13 |
+| conditional Hessian | near origin | 3.03 | 2.91–3.06 | 0.0228 | 6.5 | 1.01 |
+| conditional Hessian | exact draws | 2.95 | 2.92–3.01 | 0.0219 | 6.1 | 1.01 |
+
+The conditional Hessian gets the funnel right from either start, neck included,
+where the best median in §15's sweep of global metrics was 2.69. Identity HMC
+puts no draw at all below $-6$ in seven of its eight runs. The eighth reads
+6.25%, which is one chain in sixteen that was started below $-6$ and never came out.
+
+**C. The generic metric has a trap, and the standard setting falls in it.**
+SoftAbs at $\alpha = 10^6$ is fine from exact draws and useless from near the
+origin: $\mathrm{sd}[v] = 0.37$ and $\hat R = 4.51$.
+$-\nabla^2\log\pi$ is positive definite only where
+$s = e^{-v}\lVert x\rVert^2 < 2/\sigma_v^2$. That pocket holds $8.9\times10^{-7}$ of the
+funnel's mass and 99% of the near-origin starts. On its boundary an eigenvalue
+crosses zero, so $G^{-1}$ grows to $\alpha$ and the implicit solves fail. Share of
+trajectories that converge, by where they start:
+
+| arm | inside the pocket | just outside | typical $s$ |
+|---|---|---|---|
+| SoftAbs, $\alpha = 10^6$ | 0.0% | 1.6% | 99.6% |
+| SoftAbs, $\alpha = 1$ | 97.9% | 98.8% | 100.0% |
+| conditional Hessian | 100.0% | 100.0% | 100.0% |
+
+Raising the floor to $\alpha = 1$ smooths the crossing away. It also stops the
+metric following directions flatter than curvature 1, and $\tau(v)$ is higher: 32.7
+against 21.0 from exact draws.
+
+**D. What it costs, and what still wins.** The Riemannian arms' cost is a metric
+evaluation (for SoftAbs a Hessian and an $O(d^3)$ eigendecomposition), HMC's is a
+gradient, so these are two units and not one ranking. Per 1000 of its own unit,
+from exact draws, the conditional Hessian returns 2.1 effective draws of $v$,
+SoftAbs 0.14 ($\alpha = 10^6$) and 0.10 ($\alpha = 1$), and non-centered HMC 43.9,
+with $\tau$ at the estimator's floor of 1. When the change of variables is known,
+as it is here, it is still the right answer. A proposal is also accepted only if
+the reverse trajectory returns to its start, which roughly doubles the cost; that
+rejected about 0.1% of SoftAbs proposals (0.4% in the trapped runs) and none of
+the conditional Hessian's.
+
+Two limits. $L = 10$ is fixed for the Riemannian arms and not swept. And
+SoftAbs's $\hat R$ of 1.03 to 1.13 over 600 draws per chain is above the usual 1.01, so
+its rows show that it reaches the neck, not that its $\mathrm{sd}[v]$ is settled.
+
+<p align="center"><img src="figures/funnel_rmhmc.png" width="860"></p>
 
 ### Appendix: batched chains scale almost for free
 
@@ -1090,7 +1174,7 @@ One command, from a clean clone:
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt && pip install -e .
-./reproduce.sh                  # tests, then all 18 experiments: ~16 min total
+./reproduce.sh                  # tests, then all 20 experiments: ~18 min total
 ```
 
 `requirements.txt` pins the exact versions every committed figure and table was
@@ -1098,7 +1182,7 @@ produced with (Python 3.12.13); `pyproject.toml` keeps lower bounds instead, so
 CI goes on testing against current releases on 3.9 and 3.12.
 
 **How exact is it?** Rerunning the whole suite in that pinned environment
-regenerates 25 of the 26 committed PNGs byte-for-byte: the samplers are seeded
+regenerates 26 of the 27 committed PNGs byte-for-byte: the samplers are seeded
 and NumPy's bit generators are stable across versions, so the chains, and
 therefore the ESS and R-hat tables, are identical. The one file that differs is
 `vectorized_scaling.png`, which plots wall-clock per step and so measures the
@@ -1134,11 +1218,12 @@ python heavy_tails.py           # ~16 s  (Student-t: what breaks, and what ESS m
 python dense_metric_estimation.py  # ~59 s (dense metric from warmup: shrinkage, and the loss it is tuned for)
 python eight_schools_metric.py  # ~307 s (dense vs diagonal on eight schools: it buys nothing, and why)
 python funnel_metric.py         # ~193 s (the funnel: the same answer, from closed forms)
+python funnel_rmhmc.py          # ~140 s (Riemannian HMC on the funnel; 8 processes)
 ```
 
-(Those are measured, not estimated, and all nineteen come from the *same*
-`reproduce.sh` run so they add up to the total above; the previous list did
-not, having accumulated across sessions and machines, and disagreed with a
+(Those are measured, not estimated. `funnel_rmhmc.py` was added later and timed
+on its own; the other nineteen come from the *same* `reproduce.sh` run. An
+earlier list did not, having accumulated across sessions and machines, and disagreed with a
 single run by up to 2× in both directions.)
 
 `emcee` is used *only* by the external benchmark; it is not a dependency of the
@@ -1191,8 +1276,10 @@ them byte-for-byte.
   and the metric built from the exact covariance admits a step in the neck
   $9.5\times$ *smaller* than the identity, because the marginal variance it
   whitens by is a number the mouth chose. **Riemannian HMC**, a metric that
-  varies with position, is the principled next step, and it is not
-  implemented here. Two smaller gaps beside it: `mcmc/nuts.py` now takes a fixed dense
+  varies with position, is done on the funnel (§16) and does reach the neck. It has
+  not been run on eight schools, which needs that model's third derivatives, and
+  SoftAbs at its standard sharpness fails there from any start in a small region
+  where the log density is concave. Two smaller gaps beside it: `mcmc/nuts.py` now takes a fixed dense
   metric through the same `Metric` interface as HMC, but has no mass-matrix
   adaptation of any kind (diagonal or dense), so the metric must be supplied,
   and no experiment here measures dense NUTS beyond the unit tests; and both our
@@ -1224,6 +1311,8 @@ estimators); Gelman & Rubin (1992); Roberts, Gelman & Gilks (1997) (0.234);
 Neal (2003) (funnel); Rubin (1981) (data); Betancourt (2017) arXiv:1701.02434;
 Vehtari, Gelman, Simpson, Carpenter & Bürkner (2021) *Bayesian Anal.* 16
 (rank-normalized $\hat R$, folding, tail-ESS); Blom (1958) (rankit transform);
+Girolami & Calderhead (2011) *JRSS B* 73 (Riemannian HMC); Betancourt (2013)
+arXiv:1212.4693 (SoftAbs);
 Foreman-Mackey et al. (2013) PASP (emcee, the external-benchmark baseline).
 Full list with roles in [`theory/derivations.md`](theory/derivations.md).
 

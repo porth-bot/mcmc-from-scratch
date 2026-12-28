@@ -254,6 +254,30 @@ class NealsFunnel:
             H[:, idx, idx] = -e_neg_v[:, None]
         return H
 
+    def grad_hess_contraction(self, z: np.ndarray, M: np.ndarray) -> np.ndarray:
+        """d/dz of sum_ij M_ij H_ij(z), with M symmetric and held fixed.
+
+        The one third-derivative quantity a curvature-built metric needs
+        (``mcmc/rmhmc.py``). Differentiating the blocks of ``hess_logpdf``, with
+        s = sum_i x_i^2 and m the (v, x) row of M:
+
+            tr(M H) = -M_vv (1/sigma_v^2 + e^{-v} s/2) + 2 e^{-v} m.x
+                      - e^{-v} tr M_xx
+            d/dv    = M_vv e^{-v} s/2 - 2 e^{-v} m.x + e^{-v} tr M_xx
+            d/dx    = -M_vv e^{-v} x + 2 e^{-v} m
+        """
+        z = np.atleast_2d(z)
+        v, x = z[:, 0], z[:, 1:]
+        m, Mvv = M[:, 0, 1:], M[:, 0, 0]
+        with np.errstate(over="ignore", invalid="ignore"):
+            e = np.exp(-v)
+            out = np.empty_like(z)
+            tr_xx = np.trace(M[:, 1:, 1:], axis1=1, axis2=2)
+            out[:, 0] = e * (0.5 * Mvv * np.sum(x * x, axis=1)
+                             - 2.0 * np.sum(m * x, axis=1) + tr_xx)
+            out[:, 1:] = e[:, None] * (2.0 * m - Mvv[:, None] * x)
+        return out
+
     def moments(self) -> tuple[np.ndarray, np.ndarray]:
         """Exact (mean, cov), and the covariance is *diagonal* -- the point.
 
