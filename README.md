@@ -1034,8 +1034,8 @@ $\varepsilon = 0.2$, $L = 5$, mean acceptance probability per quintile of $v$:
 | arm | neck | 2nd | 3rd | 4th | mouth | metric evals per step |
 |---|---|---|---|---|---|---|
 | HMC, identity | 0.361 | 0.933 | 0.983 | 0.988 | 0.988 | none |
-| SoftAbs, $\alpha = 10^6$ | 0.915 | 0.951 | 0.964 | 0.962 | 0.959 | 13.0 |
-| SoftAbs, $\alpha = 1$ | 0.922 | 0.963 | 0.987 | 0.996 | 0.996 | 9.8 |
+| SoftAbs, $\alpha = 10^6$ | 0.919 | 0.949 | 0.966 | 0.962 | 0.959 | 13.0 |
+| SoftAbs, $\alpha = 1$ | 0.924 | 0.960 | 0.989 | 0.996 | 0.995 | 9.9 |
 | conditional Hessian | **0.988** | 0.987 | 0.988 | 0.987 | **0.987** | 3.2 |
 
 The flat last row was predicted: this metric transforms under the funnel's
@@ -1052,10 +1052,10 @@ $\mathrm{sd}[v] = 3$ and $P(v < -6) = 0.0228$.
 | HMC, identity | exact draws | 2.77 | 2.58–3.30 | 0.0000 | 99.2 | 1.09 |
 | HMC, non-centered | near origin | 3.00 | 2.99–3.00 | 0.0225 | 1.0 | 1.00 |
 | HMC, non-centered | exact draws | 3.00 | 2.99–3.02 | 0.0228 | 1.0 | 1.00 |
-| SoftAbs, $\alpha = 10^6$ | near origin | 0.37 | 0.27–0.40 | 0.0000 | 147.2 | 4.51 |
-| SoftAbs, $\alpha = 10^6$ | exact draws | 3.09 | 2.96–3.14 | 0.0304 | 21.0 | 1.03 |
-| SoftAbs, $\alpha = 1$ | near origin | 2.90 | 2.82–2.96 | 0.0253 | 35.6 | 1.10 |
-| SoftAbs, $\alpha = 1$ | exact draws | 2.91 | 2.84–3.05 | 0.0205 | 32.7 | 1.13 |
+| SoftAbs, $\alpha = 10^6$ | near origin | 0.41 | 0.28–0.60 | 0.0000 | 120.2 | 3.48 |
+| SoftAbs, $\alpha = 10^6$ | exact draws | 2.95 | 2.83–3.01 | 0.0178 | 17.8 | 1.04 |
+| SoftAbs, $\alpha = 1$ | near origin | 2.85 | 2.64–3.01 | 0.0189 | 35.0 | 1.07 |
+| SoftAbs, $\alpha = 1$ | exact draws | 2.94 | 2.66–3.14 | 0.0172 | 31.8 | 1.15 |
 | conditional Hessian | near origin | 3.03 | 2.91–3.06 | 0.0228 | 6.5 | 1.01 |
 | conditional Hessian | exact draws | 2.95 | 2.92–3.01 | 0.0219 | 6.1 | 1.01 |
 
@@ -1066,7 +1066,7 @@ puts no draw at all below $-6$ in seven of its eight runs. The eighth reads
 
 **C. The generic metric has a trap, and the standard setting falls in it.**
 SoftAbs at $\alpha = 10^6$ is fine from exact draws and useless from near the
-origin: $\mathrm{sd}[v] = 0.37$ and $\hat R = 4.51$.
+origin: $\mathrm{sd}[v] = 0.41$ and $\hat R = 3.48$.
 $-\nabla^2\log\pi$ is positive definite only where
 $s = e^{-v}\lVert x\rVert^2 < 2/\sigma_v^2$. That pocket holds $8.9\times10^{-7}$ of the
 funnel's mass and 99% of the near-origin starts. On its boundary an eigenvalue
@@ -1075,27 +1075,27 @@ trajectories that converge, by where they start:
 
 | arm | inside the pocket | just outside | typical $s$ |
 |---|---|---|---|
-| SoftAbs, $\alpha = 10^6$ | 0.0% | 1.6% | 99.6% |
-| SoftAbs, $\alpha = 1$ | 97.9% | 98.8% | 100.0% |
+| SoftAbs, $\alpha = 10^6$ | 0.0% | 1.7% | 99.5% |
+| SoftAbs, $\alpha = 1$ | 97.9% | 98.7% | 100.0% |
 | conditional Hessian | 100.0% | 100.0% | 100.0% |
 
 Raising the floor to $\alpha = 1$ smooths the crossing away. It also stops the
-metric following directions flatter than curvature 1, and $\tau(v)$ is higher: 32.7
-against 21.0 from exact draws.
+metric following directions flatter than curvature 1, and $\tau(v)$ is higher: 31.8
+against 17.8 from exact draws.
 
 **D. What it costs, and what still wins.** The Riemannian arms' cost is a metric
 evaluation (for SoftAbs a Hessian and an $O(d^3)$ eigendecomposition), HMC's is a
 gradient, so these are two units and not one ranking. Per 1000 of its own unit,
 from exact draws, the conditional Hessian returns 2.1 effective draws of $v$,
-SoftAbs 0.14 ($\alpha = 10^6$) and 0.10 ($\alpha = 1$), and non-centered HMC 43.9,
+SoftAbs 0.17 ($\alpha = 10^6$) and 0.10 ($\alpha = 1$), and non-centered HMC 43.9,
 with $\tau$ at the estimator's floor of 1. When the change of variables is known,
 as it is here, it is still the right answer. A proposal is also accepted only if
 the reverse trajectory returns to its start, which roughly doubles the cost; that
-rejected about 0.1% of SoftAbs proposals (0.4% in the trapped runs) and none of
+rejected about 0.1% of SoftAbs proposals (0.3% in the trapped runs) and none of
 the conditional Hessian's.
 
 Two limits. $L = 10$ is fixed for the Riemannian arms and not swept. And
-SoftAbs's $\hat R$ of 1.03 to 1.13 over 600 draws per chain is above the usual 1.01, so
+SoftAbs's $\hat R$ of 1.04 to 1.15 over 600 draws per chain is above the usual 1.01, so
 its rows show that it reaches the neck, not that its $\mathrm{sd}[v]$ is settled.
 
 <p align="center"><img src="figures/funnel_rmhmc.png" width="860"></p>
@@ -1135,15 +1135,15 @@ failure is a rejection.
 | diagonal | 0.2 | 100.0% | 0.987 | 0.987 |
 | diagonal | 0.4 | 100.0% | 0.948 | 0.948 |
 | diagonal | 0.8 | 100.0% | 0.748 | 0.748 |
-| Fisher | 0.2 | 99.5% | 0.977 | 0.982 |
-| Fisher | 0.4 | 89.2% | 0.828 | 0.928 |
-| Fisher | 0.8 | 59.6% | 0.457 | 0.767 |
+| Fisher | 0.2 | 99.8% | 0.979 | 0.981 |
+| Fisher | 0.4 | 88.8% | 0.826 | 0.931 |
+| Fisher | 0.8 | 60.9% | 0.467 | 0.768 |
 | SoftAbs, $\alpha = 1$ | 0.2 | 100.0% | 0.987 | 0.987 |
-| SoftAbs, $\alpha = 1$ | 0.4 | 96.8% | 0.915 | 0.945 |
-| SoftAbs, $\alpha = 1$ | 0.8 | 80.5% | 0.649 | 0.806 |
-| SoftAbs, $\alpha = 10^6$ | 0.2 | 78.1% | 0.767 | 0.981 |
-| SoftAbs, $\alpha = 10^6$ | 0.4 | 67.7% | 0.637 | 0.941 |
-| SoftAbs, $\alpha = 10^6$ | 0.8 | 47.6% | 0.370 | 0.778 |
+| SoftAbs, $\alpha = 1$ | 0.4 | 96.9% | 0.915 | 0.945 |
+| SoftAbs, $\alpha = 1$ | 0.8 | 81.7% | 0.661 | 0.809 |
+| SoftAbs, $\alpha = 10^6$ | 0.2 | 78.9% | 0.774 | 0.981 |
+| SoftAbs, $\alpha = 10^6$ | 0.4 | 67.8% | 0.638 | 0.942 |
+| SoftAbs, $\alpha = 10^6$ | 0.8 | 48.3% | 0.379 | 0.784 |
 
 Two things happen. The diagonal's acceptance barely depended on position to begin
 with: at $\varepsilon = 0.4$ it runs from 0.940 to 0.952 across the quintiles that move
@@ -1151,7 +1151,7 @@ its $\kappa$ fourfold. And the implicit solves fail at the step sizes the diagon
 runs at. Even among the trajectories that converge, which are the easier ones,
 acceptance is within 0.02 of the diagonal's at $\varepsilon = 0.4$, and at 0.8 it is
 higher by 0.02 to 0.06, far less than the failures cost. At 0.4, allowing
-the solver 500 iterations instead of 50 lifts Fisher from 89.2% to 93.5% converged.
+the solver 500 iterations instead of 50 lifts Fisher from 88.8% to 93.0% converged.
 
 **C. Full runs.** Sixteen chains, medians over three seeds, step size tuned to the
 same acceptance. $\tau$ is the autocorrelation time, 1 is the estimator's floor, and
@@ -1163,20 +1163,20 @@ evaluations (the rest):
 | diagonal | 3 | 0.55 | 1.03 | 1.53 | 1.00 | 130.3 | 119.6–136.8 |
 | diagonal | 5 | 0.65 | 1.00 | 1.00 | 1.00 | 145.5 | 145.2–145.5 |
 | diagonal | 10 | 0.59 | 4.63 | 7.38 | 3.38 | 10.8 | 10.5–11.5 |
-| Fisher | 2 | 0.38 | 5.91 | 6.99 | 6.15 | 2.16 | 2.11–2.28 |
-| Fisher | 5 | 0.32 | 1.46 | 2.07 | 1.46 | 3.62 | 3.47–3.92 |
-| Fisher | 10 | 0.30 | 1.00 | 1.00 | 1.00 | 4.00 | 0.66–4.04 |
-| SoftAbs, $\alpha = 1$ | 2 | 0.49 | 40.13 | 4.10 | 4.81 | 0.36 | 0.35–0.39 |
-| SoftAbs, $\alpha = 1$ | 5 | 0.42 | 16.91 | 1.26 | 1.03 | 0.43 | 0.43–0.47 |
-| SoftAbs, $\alpha = 1$ | 10 | 0.40 | 5.16 | 1.48 | 1.00 | 0.75 | 0.66–0.77 |
-| SoftAbs, $\alpha = 10^6$ | 2 | 0.23 | 14.98 | 14.95 | 16.09 | 1.07 | 0.90–1.23 |
-| SoftAbs, $\alpha = 10^6$ | 5 | 0.14 | 10.22 | 9.01 | 8.90 | 0.93 | 0.83–1.09 |
-| SoftAbs, $\alpha = 10^6$ | 10 | 0.10 | 5.23 | 6.60 | 5.08 | 0.84 | 0.62–0.88 |
+| Fisher | 2 | 0.37 | 5.84 | 6.73 | 6.27 | 2.21 | 2.16–2.22 |
+| Fisher | 5 | 0.32 | 1.43 | 1.70 | 1.31 | 4.42 | 3.49–4.94 |
+| Fisher | 10 | 0.31 | 1.00 | 1.00 | 1.00 | 3.96 | 2.51–3.98 |
+| SoftAbs, $\alpha = 1$ | 2 | 0.48 | 37.84 | 4.72 | 5.04 | 0.38 | 0.36–0.38 |
+| SoftAbs, $\alpha = 1$ | 5 | 0.43 | 18.00 | 1.16 | 1.00 | 0.40 | 0.39–0.46 |
+| SoftAbs, $\alpha = 1$ | 10 | 0.41 | 5.42 | 1.00 | 1.00 | 0.73 | 0.70–0.89 |
+| SoftAbs, $\alpha = 10^6$ | 2 | 0.21 | 17.63 | 17.53 | 16.56 | 0.96 | 0.91–1.03 |
+| SoftAbs, $\alpha = 10^6$ | 5 | 0.16 | 7.28 | 6.04 | 7.49 | 1.29 | 1.05–1.55 |
+| SoftAbs, $\alpha = 10^6$ | 10 | 0.08 | 6.89 | 6.21 | 7.11 | 0.86 | 0.76–1.47 |
 
 A metric evaluation contains at least a $10\times10$ matrix and its
 eigendecomposition, so counting it as one gradient favours the Riemannian arms, and
-they still lose by $36\times$ at best. Better mixing could not close that: at $L = 2$,
-the shortest run here, a Riemannian draw costs 56 to 70 evaluations, so even
+they still lose by $33\times$ at best. Better mixing could not close that: at $L = 2$,
+the shortest run here, a Riemannian draw costs 55 to 69 evaluations, so even
 independent draws would return at most 18 per 1000. The diagonal already sits at the
 floor of $\tau$ for 6.9 gradients a draw.
 
@@ -1189,7 +1189,7 @@ Limits: one posterior, already non-centered, where the diagonal has little left 
 lose; on the funnel of §16 a Riemannian metric reaches a neck that identity HMC does
 not. The solver is plain fixed-point iteration; a Newton solve might converge at
 larger steps, but would still have the cost above to make up. The sharp SoftAbs rows
-have $\hat R$ up to 1.10 on $\log\tau$, so their $\tau$ is rough.
+have $\hat R$ up to 1.11 on $\log\tau$, so their $\tau$ is rough.
 
 <p align="center"><img src="figures/eight_schools_rmhmc.png" width="860"></p>
 
@@ -1372,7 +1372,7 @@ them byte-for-byte.
   varies with position, is done on the funnel (§16) and does reach the neck, though
   SoftAbs at its standard sharpness fails there from any start in a small region
   where the log density is concave. On eight schools (§17) it evens out the
-  conditioning and still loses to the diagonal metric by $36\times$, so the $4.1\times$
+  conditioning and still loses to the diagonal metric by $33\times$, so the $4.1\times$
   swing was not the bottleneck. Its implicit solves use fixed-point iteration; a
   Newton solver has not been tried. Two smaller gaps beside it: `mcmc/nuts.py` now takes a fixed dense
   metric through the same `Metric` interface as HMC, but has no mass-matrix

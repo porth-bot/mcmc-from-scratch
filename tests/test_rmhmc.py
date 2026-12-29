@@ -384,3 +384,39 @@ def test_fisher_flags_unusable_points():
     z[1, 1], z[2, 0] = 800.0, np.nan
     _, _, ok, _ = generalized_leapfrog(E, FisherMetric(E), z, np.ones_like(z), 0.05, 2)
     assert ok.tolist() == [True, False, False]
+
+
+@pytest.mark.parametrize("target, metric", [(F, METRICS["softabs"]),
+                                            (E, E_METRICS["softabs"]),
+                                            (E, E_METRICS["fisher"])],
+                         ids=["funnel", "eight schools", "fisher"])
+def test_geometry_does_not_depend_on_which_eigenvectors_lapack_returns(
+        target, metric, monkeypatch):
+    """eigh is unique only up to column signs and rotations inside a repeated
+    eigenvalue (the funnel's Hessian has one), and builds differ. A seeded run
+    must not: this once made two tests here pass or fail by CI runner."""
+    rng = np.random.default_rng(0)
+    z = F.sample(10, rng) if target is F else E.sample_posterior(10, rng)
+    xi = rng.standard_normal(z.shape)
+
+    def everything():
+        g = metric.at(z)
+        p = g.momentum(xi)
+        return p, g.velocity(xi), g.lower(xi), g.force(p)
+
+    before = everything()
+    eigh = np.linalg.eigh
+
+    def other_build(A):
+        lam, Q = eigh(A)
+        Q = Q * rng.choice([-1.0, 1.0], size=lam.shape)[:, None, :]
+        for n in range(len(lam)):
+            for i in range(lam.shape[1] - 1):
+                if abs(lam[n, i + 1] - lam[n, i]) < 1e-12 * abs(lam[n]).max():
+                    c, s = np.cos(1.0), np.sin(1.0)
+                    Q[n][:, [i, i + 1]] = Q[n][:, [i, i + 1]] @ np.array([[c, -s], [s, c]])
+        return lam, Q
+
+    monkeypatch.setattr(np.linalg, "eigh", other_build)
+    for a, b in zip(before, everything()):
+        np.testing.assert_allclose(a, b, rtol=1e-7, atol=1e-7)

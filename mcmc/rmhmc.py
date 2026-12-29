@@ -131,7 +131,11 @@ class _SoftAbsGeometry:
         return self._from(self._to(dz) * self._f)
 
     def momentum(self, xi: np.ndarray) -> np.ndarray:
-        return self._from(np.sqrt(self._f) * xi)
+        # The symmetric root Q f^{1/2} Q^T, not Q f^{1/2}: both have the right
+        # law, but eigh leaves the signs of Q's columns (and any rotation inside
+        # a repeated eigenvalue) to the LAPACK build, and only this one gives
+        # the same draw for the same xi on every machine.
+        return self._from(np.sqrt(self._f) * self._to(xi))
 
     def force(self, p: np.ndarray) -> np.ndarray:
         # dG_k = Q [J o (Q^T dA_k Q)] Q^T (Daleckii-Krein), A = -Hess log pi, so
@@ -194,7 +198,7 @@ class _DenseGeometry:
         return self._apply(self._lam, dz)
 
     def momentum(self, xi: np.ndarray) -> np.ndarray:
-        return np.einsum("nij,nj->ni", self._Q, np.sqrt(self._lam) * xi)
+        return self._apply(np.sqrt(self._lam), xi)     # symmetric root, as above
 
     def force(self, p: np.ndarray) -> np.ndarray:
         # tr(G^{-1} dG_k) / 2 - v^T dG_k v / 2 with v = G^{-1} p: one

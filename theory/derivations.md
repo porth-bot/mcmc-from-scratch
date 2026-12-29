@@ -850,10 +850,16 @@ $$M = Q\left[\tfrac12\operatorname{diag}(f'/f) - \tfrac12\,(ww^\top)\circ J\righ
 the same $M$ for every $k$. So a target owes the metric one contraction of its
 third derivatives, not the whole $d \times d \times d$ array.
 
+**Drawing $p$.** Any root of $G$ gives $p \sim N(0, G)$, but
+$Qf(\Lambda)^{1/2}\xi$ depends on the signs of $Q$'s columns, and on the basis
+chosen inside a repeated eigenvalue, where linear algebra libraries differ. The code
+uses the symmetric root $Qf(\Lambda)^{1/2}Q^\top\xi$, which is unique, so a seed
+means the same draw on every machine up to rounding.
+
 **Where sharp SoftAbs breaks.** At $\alpha = 10^6$, $G$ is $|A|$ to rounding, and
 where an eigenvalue of $A$ crosses zero $G^{-1}$ reaches $10^6$ and the force
 jumps. On the funnel that surface is $e^{-v}s = 2/\sigma_v^2$ (Sec. 4.12). Started
-inside it at $\varepsilon = 0.2$, 1 of 4000 trajectories converged. Its interior has
+inside it at $\varepsilon = 0.2$, 0 of 4000 trajectories converged. Its interior has
 probability $P(\chi^2_9 < 2/9) = 8.9\times10^{-7}$, so a stationary chain never
 sees it, and any chain started near the origin starts there.
 
