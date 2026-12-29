@@ -113,7 +113,7 @@ def gibbs(
                 state = f(state, rng)
         else:  # random scan: n_updates uniformly-chosen blocks, with replacement
             for j in rng.integers(0, n_updates, size=n_updates):
-                state = update_fns[j](state, rng)
+                state = update_fns[int(j)](state, rng)
         if it >= n_warmup:
             for k in store:
                 samples[:, it - n_warmup, fields[k]] = state[k].reshape(n_chains, -1)
