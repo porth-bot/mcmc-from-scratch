@@ -27,7 +27,7 @@ symmetric between the two endpoints, which is what makes rejecting on it valid;
 it doubles the cost, and ``check_reverse=False`` turns it off to measure what
 it buys.
 
-Two metrics are provided:
+Three metrics are provided:
 
 - ``SoftAbsMetric`` (Betancourt 2013) works for any target exposing its
   Hessian and one third-derivative contraction. -Hess log pi is indefinite at
@@ -37,6 +37,9 @@ Two metrics are provided:
 - ``FunnelConditionalMetric`` is specific to the funnel: E[-Hess | v], which is
   positive definite, diagonal, and shares the funnel's scaling symmetry
   exactly. It is what one can do knowing the target's structure.
+- ``FisherMetric`` (Girolami & Calderhead's own choice) averages -Hess log pi
+  over the data instead, which needs a target that is a posterior and says what
+  that average is. Positive definite by construction, dense, no floor to set.
 """
 
 from __future__ import annotations
@@ -170,6 +173,59 @@ class SoftAbsMetric:
         lam, Q = np.linalg.eigh(A)
         lam[bad] = np.nan
         return _SoftAbsGeometry(self.target, z, lam, Q, self.alpha)
+
+
+# -- the Fisher metric --------------------------------------------------------
+
+class _DenseGeometry:
+    """G = Q diag(lam) Q^T with lam > 0, and dG through one contraction."""
+
+    def __init__(self, target: Any, z: np.ndarray, lam: np.ndarray, Q: np.ndarray):
+        self._target, self._z, self._lam, self._Q = target, z, lam, Q
+        self.logdet = np.sum(np.log(lam), axis=1)
+
+    def _apply(self, d: np.ndarray, y: np.ndarray) -> np.ndarray:     # Q diag(d) Q^T y
+        return np.einsum("nij,nj->ni", self._Q, d * np.einsum("nji,nj->ni", self._Q, y))
+
+    def velocity(self, p: np.ndarray) -> np.ndarray:
+        return self._apply(1.0 / self._lam, p)
+
+    def lower(self, dz: np.ndarray) -> np.ndarray:
+        return self._apply(self._lam, dz)
+
+    def momentum(self, xi: np.ndarray) -> np.ndarray:
+        return np.einsum("nij,nj->ni", self._Q, np.sqrt(self._lam) * xi)
+
+    def force(self, p: np.ndarray) -> np.ndarray:
+        # tr(G^{-1} dG_k) / 2 - v^T dG_k v / 2 with v = G^{-1} p: one
+        # contraction of dG against (G^{-1} - v v^T) / 2 gives every k.
+        v = self.velocity(p)
+        inv = (self._Q / self._lam[:, None, :]) @ np.swapaxes(self._Q, 1, 2)
+        M = 0.5 * (inv - v[:, :, None] * v[:, None, :])
+        return np.asarray(self._target.grad_fisher_contraction(self._z, M))
+
+    def take(self, keep: np.ndarray) -> "_DenseGeometry":
+        return _DenseGeometry(self._target, self._z[keep], self._lam[keep], self._Q[keep])
+
+
+class FisherMetric:
+    """G(z) = E_y[-Hess log pi(z | y) | z], the expected Hessian over the data.
+
+    ``target`` must provide ``fisher(z)`` and ``grad_fisher_contraction(z, M)``,
+    the gradient in z of sum_ij M_ij G_ij(z) at fixed symmetric M.
+    """
+
+    def __init__(self, target: Any):
+        self.target = target
+
+    def at(self, z: np.ndarray) -> _DenseGeometry:
+        G = self.target.fisher(z)
+        bad = ~np.isfinite(G).all(axis=(1, 2))
+        G[bad] = 0.0
+        lam, Q = np.linalg.eigh(G)
+        # rounding can cost definiteness at extreme z; NaN rejects, as above
+        lam[bad | (lam[:, 0] <= 0)] = np.nan
+        return _DenseGeometry(self.target, z, lam, Q)
 
 
 # -- the funnel's own metric --------------------------------------------------

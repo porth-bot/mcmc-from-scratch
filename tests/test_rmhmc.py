@@ -11,7 +11,9 @@ import numpy as np
 import pytest
 
 from mcmc.hmc import leapfrog
+from mcmc.models import EightSchoolsNonCentered
 from mcmc.rmhmc import (
+    FisherMetric,
     FunnelConditionalMetric,
     SoftAbsMetric,
     generalized_leapfrog,
@@ -297,3 +299,88 @@ def test_a_solve_too_loose_to_be_reversible_is_caught():
                 tol=0.05)
     assert res.extras["n_irreversible"] > 500
     assert res.accept_rate.mean() < 0.1
+
+
+# -- eight schools and the Fisher metric --------------------------------------
+
+E = EightSchoolsNonCentered()
+E_METRICS = {"softabs": SoftAbsMetric(E, 1.0), "fisher": FisherMetric(E)}
+each_e_metric = pytest.mark.parametrize("metric", E_METRICS.values(), ids=E_METRICS.keys())
+
+
+def e_draws(n, seed=0):
+    rng = np.random.default_rng(seed)
+    return E.sample_posterior(n, rng), rng
+
+
+@pytest.mark.parametrize("grad, matrix", [(E.grad_hess_contraction, E.hess_logpdf),
+                                          (E.grad_fisher_contraction, E.fisher)],
+                         ids=["hessian", "fisher"])
+def test_eight_schools_contractions_match_central_differences(grad, matrix):
+    z, rng = e_draws(30)
+    B = rng.standard_normal((30, 10, 10))
+    M = B + np.swapaxes(B, 1, 2)
+    num = central(lambda y: np.sum(M * matrix(y), axis=(1, 2)), z, h=1e-5)
+    np.testing.assert_allclose(grad(z, M), num, rtol=1e-6, atol=1e-6)
+
+
+def test_fisher_is_the_hessian_averaged_over_data_drawn_at_z():
+    z, rng = e_draws(1)
+    theta = z[0, 0] + np.exp(z[0, 1]) * z[0, 2:]
+    n = 20_000
+    total = np.zeros((10, 10))
+    for _ in range(n):
+        y = theta + np.sqrt(E.sigma2) * rng.standard_normal(8)
+        total -= EightSchoolsNonCentered(y=y).hess_logpdf(z)[0]
+    np.testing.assert_allclose(total / n, E.fisher(z)[0], atol=0.03)
+
+
+def test_fisher_is_positive_definite_where_the_hessian_is_not():
+    z, _ = e_draws(20_000)
+    bad = np.linalg.eigvalsh(-E.hess_logpdf(z))[:, 0] <= 0
+    assert bad.sum() > 100
+    assert np.linalg.eigvalsh(E.fisher(z[bad])).min() > 0
+
+
+@each_e_metric
+def test_eight_schools_geometry_is_consistent(metric):
+    z, rng = e_draws(10)
+    g, d = metric.at(z), 10
+    cols = {k: np.stack([getattr(g, k)(np.tile(e, (10, 1))) for e in np.eye(d)], axis=2)
+            for k in ("lower", "momentum", "velocity")}
+    G = cols["lower"]
+    if isinstance(metric, FisherMetric):
+        np.testing.assert_allclose(G, E.fisher(z), rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(cols["momentum"] @ np.swapaxes(cols["momentum"], 1, 2), G,
+                               rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(G @ cols["velocity"], np.tile(np.eye(d), (10, 1, 1)),
+                               atol=1e-8)
+    np.testing.assert_allclose(np.linalg.slogdet(G)[1], g.logdet, rtol=1e-9, atol=1e-9)
+    p = g.momentum(rng.standard_normal(z.shape))
+
+    def part(y):
+        h = metric.at(y)
+        return 0.5 * h.logdet + 0.5 * np.sum(p * h.velocity(p), axis=1)
+
+    np.testing.assert_allclose(g.force(p), central(part, z, h=1e-5), rtol=1e-5, atol=1e-5)
+
+
+@each_e_metric
+def test_eight_schools_exact_draws_stay_exact(metric):
+    """Invariance again, now scored by the 1-D quadrature for log tau."""
+    n = 2000
+    z, rng = e_draws(n, seed=5)
+    res = rmhmc(E, metric, z, 4, 0.3, 4, rng)
+    t = res.samples[:, -1, 1]
+    assert np.mean(t != z[:, 1]) > 0.9
+    grid, cdf = E.log_tau_grid()
+    u = np.sort(np.interp(t, grid, cdf))              # uniform if t is exact
+    ks = np.max(np.abs(u - (np.arange(n) + 0.5) / n))
+    assert ks < 1.63 / np.sqrt(n)                     # the 1% point
+
+
+def test_fisher_flags_unusable_points():
+    z = np.zeros((3, 10))
+    z[1, 1], z[2, 0] = 800.0, np.nan
+    _, _, ok, _ = generalized_leapfrog(E, FisherMetric(E), z, np.ones_like(z), 0.05, 2)
+    assert ok.tolist() == [True, False, False]

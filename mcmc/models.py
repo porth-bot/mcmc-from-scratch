@@ -181,8 +181,9 @@ class EightSchoolsNonCentered:
         ``experiments/eight_schools_metric.py`` measures how much of it there
         is. Checked against ``finite_difference_hess`` in tests.
 
-        This is a *dense* (J+2, J+2) per draw and is meant for diagnostics on a
-        thinned sample, not for anything inside a trajectory.
+        This is a *dense* (J+2, J+2) per draw. Fixed-metric samplers only need
+        it for diagnostics; ``mcmc/rmhmc.py`` evaluates it inside a trajectory,
+        which is what that method costs.
         """
         z = np.atleast_2d(z)
         n, d = z.shape
@@ -209,6 +210,130 @@ class EightSchoolsNonCentered:
             j = np.arange(self.n_schools) + 2
             H[:, j, j] = -((e_t**2)[:, None] * w + 1.0)
         return H
+
+    def grad_hess_contraction(self, z: np.ndarray, M: np.ndarray) -> np.ndarray:
+        """d/dz of sum_ij M_ij H_ij(z), with M symmetric and held fixed.
+
+        Differentiates the blocks of ``hess_logpdf`` once more, using dr_j/dmu
+        = -1, dr_j/dt = -e^t eta_j and dr_j/deta_j = -e^t. ``SoftAbsMetric``
+        needs exactly this and no other third derivative.
+        """
+        z = np.atleast_2d(z)
+        mu, t, eta = self._split(z)
+        M01, M11, M0, M1 = M[:, 0, 1], M[:, 1, 1], M[:, 0, 2:], M[:, 1, 2:]
+        j = np.arange(self.n_schools) + 2
+        w = 1.0 / self.sigma2
+        out = np.empty_like(z)
+        with np.errstate(over="ignore", invalid="ignore"):
+            e = np.exp(t)[:, None]
+            r = self.y - mu[:, None] - e * eta
+            # d/dt and d/deta_j of H_tt and H_{t eta_j} share this shape
+            k = e * r * w - 3.0 * e**2 * eta * w
+            out[:, 0] = -np.sum(e * w * (M11[:, None] * eta + 2.0 * M1), axis=1)
+            out[:, 1] = (
+                np.sum(-2.0 * e * w * (M01[:, None] * eta + M0)
+                       + k * (M11[:, None] * eta + 2.0 * M1)
+                       - 2.0 * e**2 * w * M[:, j, j], axis=1)
+                + 8.0 * self.b * M11 * np.exp(-2.0 * t)
+            )
+            out[:, 2:] = (-2.0 * e * w * M01[:, None] + k * M11[:, None]
+                          - 4.0 * e**2 * w * M1)
+        return out
+
+    def fisher(self, z: np.ndarray) -> np.ndarray:
+        """E_y[-Hess log pi | z], ``(batch, J+2, J+2)``: the Fisher metric.
+
+        Under the model r_j has mean zero given z, so averaging over y deletes
+        the terms of ``-hess_logpdf`` that are linear in r_j, which are the only
+        ones that can make it indefinite. With m_j = mu + e^t eta_j and its
+        Jacobian A = dm/dz = (1, e^t eta_j, e^t delta_jk), what is left is
+
+            A^T diag(1/s) A + diag(0, 4 b e^{-2t}, 1, ..., 1),
+
+        positive definite at every z.
+        """
+        z = np.atleast_2d(z)
+        mu, t, eta = self._split(z)
+        j = np.arange(self.n_schools)
+        with np.errstate(over="ignore", invalid="ignore"):
+            e = np.exp(t)[:, None]
+            A = np.zeros((len(z), self.n_schools, self.dim))
+            A[:, :, 0] = 1.0
+            A[:, :, 1] = e * eta
+            A[:, j, j + 2] = e
+            G = np.swapaxes(A, 1, 2) @ (A / self.sigma2[:, None])
+            G[:, 1, 1] += 4.0 * self.b * np.exp(-2.0 * t)
+            G[:, j + 2, j + 2] += 1.0
+        return G
+
+    def grad_fisher_contraction(self, z: np.ndarray, M: np.ndarray) -> np.ndarray:
+        """d/dz of sum_ij M_ij G_ij(z) for G = ``fisher``, M symmetric and fixed.
+
+        G does not depend on mu, so the first component is zero.
+        """
+        z = np.atleast_2d(z)
+        _, t, eta = self._split(z)
+        M01, M11, M0, M1 = M[:, 0, 1], M[:, 1, 1], M[:, 0, 2:], M[:, 1, 2:]
+        j = np.arange(self.n_schools) + 2
+        w = 1.0 / self.sigma2
+        out = np.zeros_like(z)
+        with np.errstate(over="ignore", invalid="ignore"):
+            e = np.exp(t)[:, None]
+            a, b = 2.0 * e * w, 2.0 * e**2 * w
+            out[:, 1] = (
+                np.sum(a * (M01[:, None] * eta + M0)
+                       + b * (M11[:, None] * eta**2 + 2.0 * M1 * eta + M[:, j, j]),
+                       axis=1)
+                - 8.0 * self.b * M11 * np.exp(-2.0 * t)
+            )
+            out[:, 2:] = a * M01[:, None] + b * (M11[:, None] * eta + M1)
+        return out
+
+    # Given t the model is linear-Gaussian, so everything but t integrates out
+    # by hand and the 10-dim posterior reduces to one 1-D integral. That is the
+    # answer key, and it needs no sampler.
+
+    def log_tau_marginal(self, t: np.ndarray) -> np.ndarray:
+        """log p(t | y) up to a constant, with mu and eta integrated out.
+
+        y_j | mu, t ~ N(mu, s_j + e^{2t}) and mu is flat, so with
+        v_j = 1 / (s_j + e^{2t}) and mu_hat = sum v_j y_j / sum v_j,
+
+            log p(t | y) = -2 a t - b e^{-2t} + sum_j log(v_j) / 2
+                           - sum_j v_j (y_j - mu_hat)^2 / 2 - log(sum_j v_j) / 2.
+        """
+        t = np.atleast_1d(np.asarray(t, dtype=float))
+        v = 1.0 / (self.sigma2 + np.exp(2.0 * t)[:, None])
+        mu_hat = v @ self.y / v.sum(axis=1)
+        return (-2.0 * self.a * t - self.b * np.exp(-2.0 * t)
+                + 0.5 * np.log(v).sum(axis=1)
+                - 0.5 * np.sum(v * (self.y - mu_hat[:, None]) ** 2, axis=1)
+                - 0.5 * np.log(v.sum(axis=1)))
+
+    def log_tau_grid(self, lo: float = -4.0, hi: float = 9.0,
+                     n: int = 26_001) -> tuple[np.ndarray, np.ndarray]:
+        """``(t, cdf)``: the exact marginal CDF of t on a grid (trapezoid rule).
+
+        The default window loses nothing visible: the density falls like
+        exp(-e^{-2t}) on the left and at least like e^{-2at} on the right.
+        """
+        t = np.linspace(lo, hi, n)
+        lp = self.log_tau_marginal(t)
+        f = np.exp(lp - lp.max())
+        cdf = np.concatenate([[0.0], np.cumsum(0.5 * (f[1:] + f[:-1]))])
+        return t, cdf / cdf[-1]
+
+    def sample_posterior(self, n: int, rng: np.random.Generator) -> np.ndarray:
+        """Independent posterior draws: t by inverse CDF, then mu | t, eta | mu, t."""
+        grid, cdf = self.log_tau_grid()
+        t = np.interp(rng.uniform(size=n), cdf, grid)
+        v = 1.0 / (self.sigma2 + np.exp(2.0 * t)[:, None])
+        mu = v @ self.y / v.sum(axis=1) + rng.standard_normal(n) / np.sqrt(v.sum(axis=1))
+        e = np.exp(t)[:, None]
+        prec = 1.0 + e**2 / self.sigma2
+        mean = e * (self.y - mu[:, None]) / self.sigma2 / prec
+        eta = mean + rng.standard_normal(mean.shape) / np.sqrt(prec)
+        return np.column_stack([mu, t, eta])
 
     def transform(self, z: np.ndarray) -> dict[str, np.ndarray]:
         """Map unconstrained draws to interpretable parameters.

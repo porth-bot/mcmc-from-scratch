@@ -127,3 +127,44 @@ def test_eight_schools_gibbs_and_hmc_agree():
 
     assert abs(mu_g - mu_h) < 0.5   # posterior sd of mu is ~4; MCSE << 0.5
     assert abs(tau_g - tau_h) < 0.5
+
+
+def test_eight_schools_log_tau_marginal_matches_the_joint():
+    """p(t | y) must equal the joint divided by p(mu, eta | t, y) at any point.
+
+    That conditional is Gaussian with precision equal to minus the (mu, eta)
+    block of the Hessian, whose mode a single Newton step reaches exactly.
+    """
+    m = EightSchoolsNonCentered()
+    keep = np.r_[0, 2:10]
+    ts = np.array([-1.5, -0.3, 0.4, 1.7, 3.0])
+    joint = []
+    for t in ts:
+        z = np.zeros((1, 10))
+        z[0, 1] = t
+        P = -m.hess_logpdf(z)[0][np.ix_(keep, keep)]
+        z[0, keep] += np.linalg.solve(P, m.grad_logpdf(z)[0, keep])
+        joint.append(m.logpdf(z)[0] - 0.5 * np.linalg.slogdet(P)[1])
+    diff = m.log_tau_marginal(ts) - np.array(joint)
+    np.testing.assert_allclose(diff, diff[0], atol=1e-10)
+
+
+def test_eight_schools_log_tau_window_is_wide_enough():
+    m = EightSchoolsNonCentered()
+    lp = m.log_tau_marginal(np.linspace(-4, 9, 2001))
+    assert max(lp[0], lp[-1]) < lp.max() - 15
+    t = np.linspace(-4, 9, 7)
+    wide = np.interp(t, *m.log_tau_grid(-6.0, 14.0, 80_001))
+    np.testing.assert_allclose(np.interp(t, *m.log_tau_grid()), wide, atol=1e-6)
+
+
+def test_eight_schools_exact_draws_satisfy_the_score_identities():
+    """E[grad log pi] = 0 and E[g g^T] = E[-H] hold only under the posterior."""
+    m = EightSchoolsNonCentered()
+    n = 400_000
+    z = m.sample_posterior(n, np.random.default_rng(0))
+    g = m.grad_logpdf(z)
+    assert np.all(np.abs(g.mean(axis=0)) < 4 * g.std(axis=0) / np.sqrt(n))
+    gap = g[:, :, None] * g[:, None, :] + m.hess_logpdf(z)
+    se = gap.std(axis=0) / np.sqrt(n)
+    assert np.all(np.abs(gap.mean(axis=0)) < 4.5 * se)
