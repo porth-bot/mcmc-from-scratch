@@ -4,7 +4,7 @@ grokking, pinn and diffusion each have this instrument, and each found drifted
 numbers on its first run; gp got it in September and found three. This repo
 had only ``test_readme_counts.py``, which checks numbers *about* the repo
 (figure counts, the one excused PNG) and none of the measurements in its
-fifteen result sections. It could not do more: the repo committed no logs, so
+then fifteen result sections. It could not do more: the repo committed no logs, so
 there was nothing to check a typed number against except a rerun.
 
 ``experiments/common.save_results`` is the first half of the fix: an
@@ -12,10 +12,10 @@ experiment writes the quantities its section quotes to ``logs/<name>.json``
 beside its figures, and ``reproduce.sh`` reports a log that comes back
 different the same way it reports a figure. This file is the second half.
 
-**It covers all fifteen sections** (the §5, §7, §9 and §10 scripts take about
+**It covers all seventeen sections** (the §5, §7, §9 and §10 scripts take about
 a minute each, §11's about ten seconds, §12's about twenty, §13's about 75
-seconds, §14's five to six minutes and §15's three to four). ``NOT_YET`` is
-kept, empty, for the next section added, and
+seconds, §14's five to six minutes, §15's three to four, and §§16-17's two each on
+eight processes). ``NOT_YET`` is kept, empty, for the next section added, and
 ``test_every_result_section_is_either_instrumented_or_listed`` fails when a
 section is added or renamed, so the gap is stated rather than discovered.
 
@@ -154,6 +154,7 @@ INSTRUMENTED = {
     "eight_schools_metric": "14.",
     "funnel_metric": "15.",
     "funnel_rmhmc": "16.",
+    "eight_schools_rmhmc": "17.",
 }
 
 # Sections whose experiments do not write a log yet. Listed, not silent.
@@ -1883,3 +1884,118 @@ def test_section_16_prose():
     assert_rounds_to(min(ok), lo, "§16 R-hat low")
     assert_rounds_to(max(ok), hi, "§16 R-hat high")
     assert d["L_riemann"] == 10 and d["n_chains"] == 16
+
+
+# -- Sec. 17: Riemannian HMC on eight schools (experiments/eight_schools_rmhmc.py)
+
+E_ARMS = {"diagonal": "HMC, diagonal", "Fisher": "Fisher",
+          "SoftAbs, $\\alpha = 1$": "SoftAbs, alpha=1",
+          "SoftAbs, $\\alpha = 10^6$": "SoftAbs, alpha=1e6"}
+
+
+def _e_rows(columns: int) -> list[list[str]]:
+    """Every row of Sec. 17 with this many cells that starts with an arm."""
+    rows = [[c.strip() for c in ln.strip("|").split("|")]
+            for ln in section("17.").splitlines() if ln.startswith("|")]
+    return [r for r in rows if len(r) == columns and r[0] in E_ARMS]
+
+
+def test_section_17_conditioning_table():
+    rows = {r["arm"]: r["by log tau"] for r in log("eight_schools_rmhmc")["conditioning"]["rows"]}
+    cells = _e_rows(6)
+    assert len(cells) == len(rows) == 3
+    for c in cells:
+        for k, cell in zip(rows[E_ARMS[c[0]]], c[1:]):
+            assert_rounds_to(k, cell, f"§17 A {c[0]}")
+
+
+def test_section_17_trajectory_table():
+    rows = {(r["arm"], r["eps"]): r for r in log("eight_schools_rmhmc")["trajectories"]}
+    cells = _e_rows(5)
+    assert len(cells) == 12
+    for c in cells:
+        r = rows[E_ARMS[c[0]], float(c[1])]
+        assert_rounds_to(100 * r["converged"], c[2].rstrip("%"), f"§17 B {c[:2]}")
+        assert_rounds_to(r["accept"], c[3], f"§17 B {c[:2]}")
+        assert_rounds_to(r["accept if converged"], c[4], f"§17 B {c[:2]}")
+
+
+def test_section_17_run_table():
+    d = log("eight_schools_rmhmc")
+    rows = {(r["arm"], r["L"]): r for r in d["summary"]}
+    cells = _e_rows(8)
+    # the diagonal's L = 1 and 2 are in the figure and log only
+    assert {(E_ARMS[c[0]], int(c[1])) for c in cells} == set(rows) - {
+        ("HMC, diagonal", 1), ("HMC, diagonal", 2)}
+    for c in cells:
+        r = rows[E_ARMS[c[0]], int(c[1])]
+        seeds = d["per_seed"][f"{r['arm']} | L={r['L']}"]
+        assert len(seeds) == d["n_seeds"] == 3
+        assert r["ess_kcost"] == float(np.median([s["ess_kcost"] for s in seeds]))
+        lo, hi = c[7].split("–")
+        for key, cell in zip(["eps", "tau mu", "tau log tau", "tau eta_1", "ess_kcost",
+                              "ess_lo", "ess_hi"], [*c[2:7], lo, hi]):
+            assert_rounds_to(r[key], cell, f"§17 C {c[:2]} {key}")
+
+
+def test_section_17_prose():
+    d = log("eight_schools_rmhmc")
+    body = " ".join(section("17.").split())
+    mean, sd = re.search(r"\(mean ([\d.]+), sd ([\d.]+)\)", body).groups()
+    assert_rounds_to(d["exact"]["mean_t"], mean, "§17 exact mean")
+    assert_rounds_to(d["exact"]["sd_t"], sd, "§17 exact sd")
+    assert_rounds_to(100 * (1 - d["conditioning"]["indefinite"]),
+                     quoted(body, r"over the ([\d.]+)% of exact draws"), "§17 definite")
+    assert d["n_b"] == int(quoted(body, r"from each of (\d+) exact draws"))
+    assert d["trajectory_length"] == 1.6 and d["n_chains"] == 16
+
+    at = {r["arm"]: r for r in d["trajectories"] if r["eps"] == 0.4}
+    diag = at["HMC, diagonal"]
+    lo, hi = re.search(r"it runs from ([\d.]+) to ([\d.]+) across", body).groups()
+    assert_rounds_to(min(diag["accept by log tau"]), lo, "§17 flat low")
+    assert_rounds_to(max(diag["accept by log tau"]), hi, "§17 flat high")
+    kappa = d["conditioning"]["rows"][0]
+    assert kappa["arm"] == "HMC, diagonal"
+    assert round(max(kappa["by log tau"]) / min(kappa["by log tau"])) == 4      # "fourfold"
+    within = float(quoted(body, r"acceptance is within ([\d.]+) of the diagonal's"))
+    gaps = [abs(r["accept if converged"] - diag["accept"]) for r in at.values()]
+    assert within / 2 < max(gaps) <= within
+    lead = {r["arm"]: r["accept if converged"] for r in d["trajectories"] if r["eps"] == 0.8}
+    base = lead.pop("HMC, diagonal")
+    lo, hi = re.search(r"at 0\.8 it is higher by ([\d.]+) to ([\d.]+), far", body).groups()
+    assert_rounds_to(min(lead.values()) - base, lo, "§17 lead low")
+    assert_rounds_to(max(lead.values()) - base, hi, "§17 lead high")
+    patient = {r["arm"]: r for r in d["patient"]}["Fisher"]
+    n1, n0, a, b = re.search(r"solver (\d+) iterations instead of (\d+) lifts "
+                             r"Fisher from ([\d.]+)% to ([\d.]+)%", body).groups()
+    assert (int(n1), int(n0)) == (patient["max_iter"], at["Fisher"]["max_iter"])
+    assert_rounds_to(100 * at["Fisher"]["converged"], a, "§17 Fisher converged")
+    assert_rounds_to(100 * patient["converged"], b, "§17 Fisher patient")
+
+    best = {r["arm"]: r["ess_kcost"] for r in d["best"]}
+    top = best.pop("HMC, diagonal")
+    ratio = quoted(body, r"lose by \$(\d+)\\times\$ at best")
+    assert_rounds_to(top / max(best.values()), ratio, "§17 ratio")
+    assert quoted(README, r"loses to the diagonal metric by \$(\d+)\\times\$") == ratio
+
+    def cost(cell):                 # evaluations per draw, from ESS = n / tau
+        return 1000 / (cell["ess_kcost"] * max(cell["tau"].values()))
+
+    costs = [cost(s) for name, cell in d["per_seed"].items()
+             if name.endswith("L=2") and not name.startswith("HMC") for s in cell]
+    assert len(costs) == 9
+    lo, hi = re.search(r"draw costs (\d+) to (\d+) evaluations", body).groups()
+    assert_rounds_to(min(costs), lo, "§17 cheapest draw")
+    assert_rounds_to(max(costs), hi, "§17 dearest draw")
+    assert_rounds_to(1000 / min(costs), quoted(body, r"at most (\d+) per 1000"), "§17 ceiling")
+    five = d["per_seed"]["HMC, diagonal | L=5"]
+    assert all(t == pytest.approx(1.0, abs=1e-9) for s in five for t in s["tau"].values())
+    assert_rounds_to(float(np.median([cost(s) for s in five])),
+                     quoted(body, r"for ([\d.]+) gradients a draw"), "§17 HMC cost")
+
+    rows = {(r["arm"], r["L"]): r for r in d["summary"]}
+    for L in (2, 5):                # "log tau is still the slowest coordinate"
+        r = rows["Fisher", L]
+        assert r["tau log tau"] > max(r["tau mu"], r["tau eta_1"])
+    worst = max(r["rhat_t"] for r in d["summary"] if r["arm"] == "SoftAbs, alpha=1e6")
+    assert_rounds_to(worst, quoted(body, r"have \$\\hat R\$ up to ([\d.]+)"), "§17 R-hat")

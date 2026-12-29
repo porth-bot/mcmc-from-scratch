@@ -873,6 +873,26 @@ Under $T_c(v, x) = (v + c, e^{c/2}x)$ with $p_x \to e^{-c/2}p_x$, every term but
 the first is invariant. The integrator inherits the symmetry, so the neck is no
 harder than the mouth except through $v^2/2\sigma_v^2$.
 
+**The Fisher metric.** A posterior offers a different average: over the data. If
+$y_j \mid z \sim N(m_j(z), \sigma_j^2)$ and $B$ is the Jacobian $\partial m/\partial z$,
+then every term of $-\nabla^2\log\pi$ containing $\nabla^2 m_j$ is multiplied by the
+residual $y_j - m_j$, which has mean zero given $z$. So
+
+$$G(z) = E_y[-\nabla^2\log\pi \mid z]
+= B^\top \operatorname{diag}(\sigma_j^{-2})\, B - \nabla^2\log\pi_0(z),$$
+
+positive definite when $\log\pi_0$ is concave and constrains every direction $B$
+does not. For eight schools (Sec. 5.2, non-centered) $m_j = \mu + e^t\eta_j$, row
+$j$ of $B$ is $(1, e^t\eta_j, e^t \mathbf{e}_j^\top)$, and the prior term is
+$\operatorname{diag}(0, 4be^{-2t}, 1, \dots, 1)$. With $u = G^{-1}p$ the force
+is again one contraction,
+
+$$\partial_k\left[\tfrac12\log|G| + \tfrac12 p^\top G^{-1}p\right]
+= \operatorname{tr}\left(\tfrac12\left[G^{-1} - uu^\top\right]\partial_k G\right).$$
+
+A metric like this can even out the local conditioning and still not pay: README
+§17 measures that on this posterior.
+
 ## 5. The models
 
 ### 5.1 Conjugate Bayesian linear regression
